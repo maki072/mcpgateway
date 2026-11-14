@@ -1,0 +1,14 @@
+{
+  "listen": ":2222",
+  "allow_from": ["203.0.113.10"],
+  "ro_keys": ["ssh-ed25519 AAAA... mcpgw-win_ro"],
+  "rw_keys": ["ssh-ed25519 AAAA... mcpgw-win_rw"],
+  "max_runtime_sec": 900,
+  "backup_keep_days": 30,
+  "backup_max_file_mb": 256,
+  "backup_max_tree_mb": 512,
+  "backup_max_tree_files": 5000,
+  "protected_paths": ["D:\Bases"],
+  "ro_extra_commands": [],
+  "min_shutdown_delay_sec": 30
+}

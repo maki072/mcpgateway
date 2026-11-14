@@ -23,6 +23,8 @@ The gateway gives the assistant five tools, a searchable knowledge base about yo
 |---|---|
 | `src/` | Go sources, web UI (`ui.html`, embedded), unit and end-to-end tests |
 | `bin/mcpgw-linux-amd64` | Prebuilt Linux binary, checksum in `bin/SHA256SUMS` |
+| `winagent/` | `mcpwin`, the agent for Windows hosts (separate Go module) |
+| `bin/mcpwin-windows-amd64.exe` | Prebuilt agent, checksum in `bin/SHA256SUMS` |
 | `deploy/` | systemd units, nftables rules, LXC install script, certificate renewal scripts, `mcp-ro-shell`, `config.example.json` |
 
 ## Build
@@ -36,8 +38,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.2.3:
-`09a905dc237f9f9aad582520d148cc0f0ab7fe2faa386f3aa678c82efa151705`
+Expected SHA-256 for v0.2.4:
+`02b13c4d06b9b1c5a789dfb934568e1e2df68ac0126c499399a576979e2ecaf4`
 
 ## Test
 
@@ -58,7 +60,57 @@ python3 e2e_ui.py ./mcpgw      # needs Python Playwright with Chromium
 
 A small bash forced command, not a service. It allows a fixed list of inspection commands (`ls`, `cat`, `ps`, `systemctl status`, `docker ps`, `zpool status`, ...), optionally piped into simple filters or joined with `;` (each part is checked on its own), and refuses everything else, including quoting, redirection, `&&`, `||` and substitution. It is a second lock on the host, independent of the checks in the gateway.
 
+## Windows hosts: `mcpwin`
+
+`winagent/` is a Windows service (one Go binary, `bin/mcpwin-windows-amd64.exe`) that lets the gateway manage a Windows server. It speaks SSH itself, so the gateway talks to it like to any other host (`ssh` exec, `scp`), but it is not a general SSH server: no shell, no pty, no forwarding, and it answers only the gateway.
+
+- **Who can connect** – only addresses in `allow_from` (other connections are closed before SSH starts, and the installer adds a firewall rule for the same addresses), only the two gateway keys.
+- **Read key** – the command text is parsed with PowerShell's own parser and every command in it must be on the read-only list: `Get-*` from modules that ship with Windows, filters and formatters, and a fixed set of native tools with read-only arguments (`ipconfig /all`, `sc query`, `wevtutil qe`, `netsh ... show`, `reg query`, ...). Redirection, method calls outside a short list, .NET types, `&` with a computed name, functions and property assignment are refused. The process also runs with a token that has no privileges (no shutdown, debug, backup or take-ownership).
+- **Write key** – full PowerShell as LocalSystem, graded before it runs:
+  - *forbidden* (never run): disk and volume wiping, deleting shadow copies or backups, clearing event logs, boot configuration, `Invoke-Expression`, `-EncodedCommand`, deleting or moving a drive root, `Windows`, `Program Files`, `ProgramData`, `Users` or a path from `protected_paths`, and anything aimed at the agent itself;
+  - *disruptive* (needs `allow_disruptive=true` on the gateway call): stopping or restarting services and processes, reboot, users and groups, firewall and network settings, machine registry, scheduled tasks, uninstalling, deletes whose target is not a literal path;
+  - everything else runs.
+- **Backups** – files that a command is about to delete or overwrite (literal paths of `Remove-Item`, `Set-Content`, `Out-File`, `Move-Item`, `>`, uploads, `mcpwin write`) are copied to `C:\ProgramData\mcpwin\backup\<id>` first; `mcpwin restore <id>` puts them back. A tree above the size limit is deleted only with `allow_disruptive=true`.
+- **Limits** – every command runs in a job object and is killed when it ends, exceeds `max_runtime_sec`, or the gateway disconnects, so nothing is left running. Write commands run one at a time.
+- **Audit** – `C:\ProgramData\mcpwin\audit.log` (JSON lines: key, command, verdict, reason and backup note from the gateway, backup id, exit code).
+
+Built-in commands: `mcpwin help | info | check <command> | backups | audit | write <path> | append <path> | restore <id> | reboot [s] | poweroff [s] | abort`. `mcpwin check` shows how a command would be judged without running it.
+
+The write-mode checks guard against mistakes; they are not a sandbox. The write key is an administrator of the host, like the `rw` key of a Linux host.
+
+### Install
+
+On the Windows host, in an elevated prompt (the two public keys are the gateway's `<set>_ro.pub` and `<set>_rw.pub`):
+
+```
+mcpwin-windows-amd64.exe install -allow-from <gateway address> -ro-key "ssh-ed25519 AAAA..." -rw-key "ssh-ed25519 AAAA..."
+```
+
+It copies itself to `C:\Program Files\mcpwin`, writes `C:\ProgramData\mcpwin\config.json` (see `deploy/mcpwin.config.example.json`), creates the host key, the `mcpwin` service and the firewall rule, and prints the `known_hosts` line. Running `install` again upgrades the binary and keeps the config. `mcpwin uninstall` removes the service and the rule.
+
+On the gateway add the printed line to `known_hosts` and the host to `config.json`:
+
+```json
+"win1": { "addr": "192.0.2.20", "port": 2222, "desc": "Windows Server", "os": "windows", "scp_legacy": true,
+          "ro_user": "mcp", "ro_key": "/etc/mcpgw/keys/win_ro", "rw_user": "mcp", "rw_key": "/etc/mcpgw/keys/win_rw" }
+```
+
+`"os": "windows"` makes the gateway pass `allow_disruptive`, the reason and the backup note to the agent (needs gateway v0.2.4). File paths for `download`/`upload` are written with forward slashes: `C:/inetpub/web.config`.
+
+### Build and test
+
+```
+cd winagent
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+  go build -buildvcs=false -trimpath -ldflags="-s -w" -o ../bin/mcpwin-windows-amd64.exe .
+go vet ./... && go test ./...      # on Windows: the tests use the real PowerShell parser
+```
+
 ## Changelog
+
+### v0.2.4
+- `hosts.<alias>.os: "windows"`: for hosts that run `mcpwin`, write-mode `ssh` calls pass `allow_disruptive`, the reason and the backup note to the agent (`ssh -o SetEnv`).
+- `winagent/`: `mcpwin` v0.1.0, the Windows agent.
 
 ### v0.2.3
 - `ssh`: `hosts[]` (aliases, `@group`, `*` in read mode) runs one command or batch on several hosts in parallel; identical results are folded into one block. `hosts.<alias>.group` in the config defines groups. Write mode needs named hosts or a group and writes one log entry per kb node.

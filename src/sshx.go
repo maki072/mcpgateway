@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -196,6 +197,18 @@ func checkWrite(reason, backup string) error {
 	return nil
 }
 
+// winAgentEnv builds the ssh SetEnv option for a host that runs the mcpwin agent. The agent makes its own
+// disruptive check (it parses the PowerShell text), so it has to be told that allow_disruptive was given;
+// reason and backup note go into its audit log. Values are base64url: no spaces or quotes on the option line.
+func winAgentEnv(x execArgs) string {
+	enc := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(clip(s, 300))) }
+	env := "SetEnv=MCPGW_REASON=" + enc(x.Reason) + " MCPGW_BACKUP=" + enc(x.BackupNote)
+	if x.AllowDisruptiv {
+		env += " MCPGW_DISRUPTIVE=1"
+	}
+	return env
+}
+
 // sshExec is the tool entry point: background jobs, batches and the optional kb log entry.
 func (a *App) sshExec(ctx context.Context, x execArgs) (string, error) {
 	if x.Window != "" {
@@ -375,7 +388,11 @@ func (a *App) sshExecOne(ctx context.Context, x execArgs) (string, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, time.Duration(to)*time.Second)
 	defer cancel()
-	args := append(a.sshOpts(h, key), "-p", strconv.Itoa(h.Port), user+"@"+h.Addr, remoteCmd)
+	args := a.sshOpts(h, key)
+	if h.OS == "windows" && write {
+		args = append(args, "-o", winAgentEnv(x))
+	}
+	args = append(args, "-p", strconv.Itoa(h.Port), user+"@"+h.Addr, remoteCmd)
 	cmd := exec.CommandContext(cctx, a.cfg.SSHBin, args...)
 	cmd.Env = cleanEnv()
 	var so, se limitedBuf
