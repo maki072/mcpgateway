@@ -47,7 +47,7 @@ func (d *Desk) builtin(ctx context.Context, x *sess, sub, rest string, ch ssh.Ch
 		if d.service {
 			mode = "Windows service"
 		}
-		fmt.Fprintf(ch, "mcpdesk %s on %s, id %05d, mode %s\nuser at the PC: %s\nadministrator rights: %v\nsessions: %d, paused: %v\npower: %s\nproxy: %s\nOS: %s\nrestore point: %s\n",
+		fmt.Fprintf(ch, "mcp016desk %s on %s, id %05d, mode %s\nuser at the PC: %s\nadministrator rights: %v\nsessions: %d, paused: %v\npower: %s\nproxy: %s\nOS: %s\nrestore point: %s\n",
 			version, host, st.ID, mode, consoleUser(d.service), st.Elevated, st.Sessions, st.Paused, st.Awake, st.Proxy, osVersion(), st.Restore)
 		return 0, true
 	case "diag":
@@ -267,7 +267,7 @@ func (d *Desk) selfUpdate(ch ssh.Channel, rest string, ev map[string]any, deny f
 	}
 	nc, err := readDeskConf(src)
 	if err != nil || nc == nil {
-		return deny("the file is not an mcpdesk build with a gateway configuration")
+		return deny("the file is not an mcp016desk build with a gateway configuration")
 	}
 	if !nc.sameGateway(d.conf) {
 		return deny("the new build belongs to another gateway or has other keys; refused")

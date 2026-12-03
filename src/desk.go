@@ -309,7 +309,8 @@ func (h *deskHub) routes(m *http.ServeMux) {
 	}))
 	m.HandleFunc("/agent/link", g(h.handleLink))
 	m.HandleFunc("/agent/stream", g(h.handleStream))
-	m.HandleFunc("/dl/mcpdesk.exe", g(h.handleDownload))
+	m.HandleFunc("/dl/mcp016desk.exe", g(h.handleDownload))
+	m.HandleFunc("/dl/mcpdesk.exe", g(h.handleDownload)) // links from v0.3.0
 	m.HandleFunc("/{$}", g(h.handlePage))
 }
 
@@ -737,7 +738,7 @@ func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
-	w.Header().Set("Content-Disposition", `attachment; filename="mcpdesk.exe"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="mcp016desk.exe"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	_, _ = w.Write(b)
 }
@@ -751,8 +752,8 @@ a.btn{display:inline-block;background:#238636;color:#fff;text-decoration:none;fo
 a.btn:hover{background:#2ea043}ol{padding-left:22px;margin:24px 0}li{margin:8px 0}.small{color:#8b949e;font-size:13px;word-break:break-all}
 b{color:#56d4dd}</style></head><body><main>
 <h1>◆ Удалённая помощь</h1><p class="sub">сервер {{name}}</p>
-<a class="btn" href="/dl/mcpdesk.exe">Скачать программу для Windows</a>
-<ol><li>Скачайте и запустите <b>mcpdesk.exe</b>. Windows спросит разрешение на права администратора — лучше разрешить, но можно и отказаться.</li>
+<a class="btn" href="/dl/mcp016desk.exe">Скачать программу для Windows</a>
+<ol><li>Скачайте и запустите <b>mcp016desk.exe</b>. Windows спросит разрешение на права администратора — лучше разрешить, но можно и отказаться.</li>
 <li>В окне программы появится <b>ID из 5 цифр</b> — назовите его оператору (кнопка «Копировать ID» скопирует его).</li>
 <li>Пока окно открыто, оператор может помочь. Все его действия видны в окне; <b>P</b> — пауза, закрыть окно — отключить доступ.</li></ol>
 <p class="small">Если Windows предупредит о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».<br>SHA-256: {{sum}}</p>
@@ -792,7 +793,7 @@ func (a *App) deskHost(name string) (HostCfg, bool) {
 	if ag == nil {
 		return HostCfg{}, false
 	}
-	return HostCfg{Addr: fmt.Sprintf("pc-%05d", id), Port: 22, Desc: "mcpdesk " + ag.Host, OS: "windows", SCPLegacy: true,
+	return HostCfg{Addr: fmt.Sprintf("pc-%05d", id), Port: 22, Desc: "mcp016desk " + ag.Host, OS: "windows", SCPLegacy: true,
 		ROUser: "mcp", ROKey: a.cfg.Desk.ROKey, RWUser: "mcp", RWKey: a.cfg.Desk.RWKey, deskID: id}, true
 }
 

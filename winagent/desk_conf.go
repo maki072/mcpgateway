@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	deskSvcName  = "mcpdesk"
+	deskSvcName  = "mcp016desk"
 	deskMagic    = "MCPDESK1"
 	deskMaxTrail = 64 << 10
 )

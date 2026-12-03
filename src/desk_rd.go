@@ -325,7 +325,7 @@ func rdTool() tool {
 	num := func(d string) map[string]any { return prop("integer", d) }
 	flag := func(d string) map[string]any { return prop("boolean", d) }
 	return tool{Name: "rd", Destructive: true,
-		Description: "Remote help for Windows PCs running mcpdesk (users download it from the gateway page and tell their 5-digit id). " +
+		Description: "Remote help for Windows PCs running mcp016desk (users download it from the gateway page and tell their 5-digit id). " +
 			"Commands: ssh op=exec host=pc-<id> (read/write like other hosts, PowerShell). ops: list — PCs, online, rights; status; info (hardware/system); diag (network); " +
 			"screens; screenshot(id[,display 0=primary|n|-1=all,max_width,quality]) returns the image; input(id,actions[],reason) — mouse/keyboard in screenshot pixels; " +
 			"clipboard(id,action=get|set[,text,reason]); message(id,text,reason); ask(id,text[,timeout_sec],reason) → yes/no/timeout; " +

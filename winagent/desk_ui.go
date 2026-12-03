@@ -142,6 +142,8 @@ type consoleUI struct {
 	flashUntil     time.Time
 	quit           bool
 	logScroll      int
+	svc            bool // the Windows service holds the link; this window shows its state and passes requests
+	svcAsked       time.Time
 }
 
 func newConsoleUI(d *Desk) (*consoleUI, error) {
@@ -326,8 +328,6 @@ func (u *consoleUI) render() {
 		u.drawDiag(f, h)
 	case "confirm-exit", "confirm-service", "confirm-unservice":
 		u.drawConfirm(f)
-	case "service":
-		u.drawServiceMode(f)
 	default:
 		u.drawMain(f, h)
 	}
@@ -454,7 +454,9 @@ func (u *consoleUI) drawMain(f *frame, h int) {
 	default:
 		f.kv("Оператор", dot(cGray)+"не подключён")
 	}
-	if st.Elevated {
+	if u.svc {
+		f.kv("Права", cViolet+"▲ служба Windows"+reset+cGray+" · полный доступ, работает и без этого окна"+reset)
+	} else if st.Elevated {
 		f.kv("Права", cViolet+"▲ администратор"+reset+cGray+" · полный доступ к системе"+reset)
 	} else {
 		f.kv("Права", cYellow+"▽ обычный пользователь"+reset+cGray+" · A — дать права администратора"+reset)
@@ -504,24 +506,28 @@ func (u *consoleUI) drawMain(f *frame, h int) {
 		f.add("")
 	}
 	var bs []button
-	if !st.Elevated {
+	if !st.Elevated && !u.svc {
 		bs = append(bs, button{label: "Права админа", key: 'A', act: u.askElevate})
 	}
 	if st.Paused {
-		bs = append(bs, button{label: "Продолжить", key: 'P', act: func() { u.d.setPaused(false) }, style: "primary"})
+		bs = append(bs, button{label: "Продолжить", key: 'P', act: func() { u.setPaused(false) }, style: "primary"})
 	} else {
-		bs = append(bs, button{label: "Пауза", key: 'P', act: func() { u.d.setPaused(true) }})
+		bs = append(bs, button{label: "Пауза", key: 'P', act: func() { u.setPaused(true) }})
 	}
 	bs = append(bs, button{label: "Диагностика", key: 'D', act: u.openDiag})
 	if st.Link == linkReplaced || st.Link == linkForgotten || st.Link == linkOffline {
-		bs = append(bs, button{label: "Подключить", key: 'R', act: u.d.reconnect, style: "primary"})
+		bs = append(bs, button{label: "Подключить", key: 'R', act: u.reconnect, style: "primary"})
 	}
 	if serviceState() == "" {
 		bs = append(bs, button{label: "Служба", key: 'S', act: func() { u.screen = "confirm-service" }})
 	} else {
 		bs = append(bs, button{label: "Удалить службу", key: 'S', act: func() { u.screen = "confirm-unservice" }})
 	}
-	bs = append(bs, button{label: "Выход", key: 'Q', act: u.askExit})
+	quit := u.askExit
+	if u.svc { // the service keeps working without the window
+		quit = func() { u.quit = true }
+	}
+	bs = append(bs, button{label: "Выход", key: 'Q', act: quit})
 	f.buttonsRow(bs, u.hover, len(f.buttons))
 }
 
@@ -653,50 +659,6 @@ func (u *consoleUI) drawConsent(f *frame) {
 	}, u.hover, 0)
 }
 
-func (u *consoleUI) drawServiceMode(f *frame) {
-	u.titleBar(f, "служба")
-	f.add("")
-	ss, ok := readServiceStatus()
-	f.add("  " + cGray + "Ваш ID — назовите его оператору" + reset)
-	for _, r := range bigID(ss.ID) {
-		f.add("   " + cCyan + bold + r + reset)
-	}
-	if u.flash != "" && time.Now().Before(u.flashUntil) {
-		f.add("   " + cGreen + "✔ " + u.flash + reset)
-	} else {
-		f.add("")
-	}
-	f.rule("Состояние")
-	f.kv("Доступ", dot(cBlue)+"постоянный: работает служба Windows ("+serviceState()+")"+reset)
-	switch {
-	case !ok:
-		f.kv("Сервер", dot(cGray)+"нет сведений от службы"+reset)
-	case ss.Online:
-		f.kv("Сервер", dot(cGreen)+cGreen+"подключено"+reset)
-	default:
-		f.kv("Сервер", dot(cRed)+"нет связи"+reset+cGray+" · "+ss.Reason+reset)
-	}
-	if ss.Sessions > 0 {
-		f.kv("Оператор", dot(cGreen)+cGreen+bold+"работает сейчас"+reset)
-	} else {
-		f.kv("Оператор", dot(cGray)+"не подключён")
-	}
-	f.add("")
-	for _, l := range wrap("Оператор может подключаться, даже когда это окно закрыто. Чтобы убрать постоянный доступ, нажмите «Удалить службу».", f.w-6) {
-		f.add("  " + cGray + l + reset)
-	}
-	f.add("")
-	f.buttonsRow([]button{
-		{label: "Копировать ID", key: 'C', act: func() {
-			if err := clipboardSet(fmt.Sprintf("%05d", ss.ID)); err == nil {
-				u.setFlash("ID скопирован в буфер обмена")
-			}
-		}},
-		{label: "Удалить службу", key: 'S', act: u.uninstallService, style: "danger"},
-		{label: "Выход", key: 'Q', act: func() { u.quit = true }},
-	}, u.hover, 0)
-}
-
 // ---- actions ----
 
 func (u *consoleUI) copyID() {
@@ -740,6 +702,10 @@ func (u *consoleUI) openDiag() {
 func (u *consoleUI) runDiag() {
 	st, _ := u.d.snapshot()
 	if st.DiagBusy {
+		return
+	}
+	if u.svc {
+		u.toService("diag")
 		return
 	}
 	resetProxyCache()
@@ -788,13 +754,9 @@ func (u *consoleUI) installService() {
 }
 
 func (u *consoleUI) uninstallService() {
-	back := u.screen
 	u.screen = "main"
 	go func() {
 		if err := u.serviceHelper("-uninstall-service"); err != nil {
-			if back == "service" {
-				u.screen = "service"
-			}
 			u.setFlash("")
 			u.d.addLog("warn", "служба не удалена: "+err.Error())
 			return
@@ -873,7 +835,9 @@ func (u *consoleUI) consent() bool {
 	return true
 }
 
-func (u *consoleUI) loop(ctx context.Context, cancel func()) {
+// loop runs the window with its own link. It returns true when the Windows service has taken the
+// link over (installed from this window), so the caller switches to service mode.
+func (u *consoleUI) loop(ctx context.Context) bool {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for !u.quit {
@@ -882,6 +846,9 @@ func (u *consoleUI) loop(ctx context.Context, cancel func()) {
 			u.render()
 			time.Sleep(2 * time.Second)
 			break
+		}
+		if st.Link == linkReplaced && serviceState() == "running" {
+			return true
 		}
 		u.render()
 		select {
@@ -893,32 +860,39 @@ func (u *consoleUI) loop(ctx context.Context, cancel func()) {
 		case <-tick.C:
 		}
 	}
-	cancel()
+	return false
 }
 
-// serviceMode: the service already gives access; the window only shows it (and can remove it).
-func (u *consoleUI) serviceMode(ctx context.Context) {
-	u.screen = "service"
+// serviceMode: the service holds the link; the window shows its state and passes requests to it.
+// It returns true when the service has been removed and the window should carry on by itself.
+func (u *consoleUI) serviceMode(ctx context.Context) bool {
+	u.svc = true
+	defer func() { u.svc = false }()
+	if u.screen != "diag" {
+		u.screen = "main"
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for !u.quit {
-		if serviceState() == "" { // removed: carry on as the normal window
-			u.screen = "main"
-			return
+		if serviceState() == "" {
+			u.d.update(func(s *DeskState) { *s = DeskState{ID: s.ID, Diag: s.Diag} })
+			u.d.mu.Lock()
+			u.d.logs = nil
+			u.d.mu.Unlock()
+			u.d.addLog("info", "служба удалена, окно продолжает работу само")
+			return true
 		}
-		if u.screen != "service" && u.screen != "main" {
-			u.screen = "service"
-		}
+		u.syncService()
 		u.render()
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case e := <-u.events:
 			u.handle(e)
-		case <-u.d.notify:
 		case <-tick.C:
 		}
 	}
+	return false
 }
 
 func upFirst(s string) string {
@@ -927,4 +901,58 @@ func upFirst(s string) string {
 		return s
 	}
 	return strings.ToUpper(string(r[:1])) + string(r[1:])
+}
+
+// ---- service mode: the state comes from the service, requests go to it ----
+
+func (u *consoleUI) toService(cmd string) {
+	if err := sendServiceCmd(cmd); err != nil {
+		u.setFlash("служба не принимает команды: " + err.Error())
+		return
+	}
+	u.svcAsked = time.Now()
+	if cmd == "diag" {
+		u.d.update(func(s *DeskState) { s.DiagBusy = true })
+	}
+}
+
+func (u *consoleUI) setPaused(p bool) {
+	if !u.svc {
+		u.d.setPaused(p)
+		return
+	}
+	u.toService(map[bool]string{true: "pause", false: "resume"}[p])
+	u.d.update(func(s *DeskState) { s.Paused = p })
+}
+
+func (u *consoleUI) reconnect() {
+	if u.svc {
+		u.toService("reconnect")
+		return
+	}
+	u.d.reconnect()
+}
+
+// syncService copies the service's state into the window's (unused) Desk, so the usual screens show it.
+func (u *consoleUI) syncService() {
+	ss, ok := readServiceStatus()
+	state := serviceState()
+	u.d.update(func(s *DeskState) {
+		busy := s.DiagBusy
+		if ok && ss.Updated.After(time.Now().Add(-2*time.Minute)) && state == "running" {
+			*s = ss.DeskState
+			if busy && (ss.Diag == nil || time.Since(ss.Diag.At) > 30*time.Second) && !ss.DiagBusy {
+				s.DiagBusy = time.Since(u.svcAsked) < 40*time.Second // asked, the service has not picked it up yet
+			}
+			return
+		}
+		s.Link, s.Sessions, s.Elevated = linkOffline, 0, true
+		s.ID = ss.ID
+		s.LinkErr = "служба не отвечает (" + map[bool]string{true: state, false: "нет данных"}[state != ""] + ")"
+	})
+	if ok {
+		u.d.mu.Lock()
+		u.d.logs = ss.Log
+		u.d.mu.Unlock()
+	}
 }

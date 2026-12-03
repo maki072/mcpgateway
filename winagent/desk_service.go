@@ -20,29 +20,53 @@ import (
 )
 
 func deskServiceExe() string {
-	return filepath.Join(os.Getenv("ProgramFiles"), "mcpdesk", "mcpdesk.exe")
+	return filepath.Join(os.Getenv("ProgramFiles"), "mcp016desk", "mcp016desk.exe")
 }
 
-func statusFile() string { return filepath.Join(serviceDataDir(), "status.json") }
+// The window of any user reads the service status from public\ (Users: read, inherited, so a
+// replaced status.json stays readable) and asks for actions through public\cmd.txt, the only file
+// there that users may write. The service only reads that file.
+func publicDir() string  { return filepath.Join(serviceDataDir(), "public") }
+func statusFile() string { return filepath.Join(publicDir(), "status.json") }
+func cmdFile() string    { return filepath.Join(publicDir(), "cmd.txt") }
 
-// ServiceStatus is what the service tells the window (readable by everyone; holds no secrets).
+// ServiceStatus is what the service tells the window (holds no secrets).
 type ServiceStatus struct {
-	ID       int       `json:"id"`
-	Online   bool      `json:"online"`
-	Reason   string    `json:"reason"`
-	Sessions int       `json:"sessions"`
-	Updated  time.Time `json:"updated"`
-	Gateway  string    `json:"gateway"`
+	DeskState
+	Log     []logLine
+	Updated time.Time
 }
 
 func (d *Desk) writeServiceStatus() {
-	st, _ := d.snapshot()
-	b, _ := json.Marshal(ServiceStatus{ID: st.ID, Online: st.Link == linkOnline, Reason: st.LinkErr, Sessions: st.Sessions, Updated: time.Now(), Gateway: d.conf.Name})
+	st, logs := d.snapshot()
+	if len(logs) > 40 {
+		logs = logs[len(logs)-40:]
+	}
+	b, _ := json.Marshal(ServiceStatus{DeskState: st, Log: logs, Updated: time.Now()})
 	p := statusFile()
 	tmp := p + ".tmp"
 	if os.WriteFile(tmp, b, 0o644) == nil {
 		_ = os.Rename(tmp, p)
 	}
+}
+
+// ensurePublic creates public with its permissions (installer, and a service updated in place).
+func ensurePublic() error {
+	if _, err := os.Stat(cmdFile()); err == nil {
+		return nil
+	}
+	pub := publicDir()
+	if err := os.MkdirAll(pub, 0o755); err != nil {
+		return err
+	}
+	_ = os.WriteFile(statusFile(), []byte("{}"), 0o644)
+	if err := os.WriteFile(cmdFile(), nil, 0o644); err != nil {
+		return err
+	}
+	if err := run("icacls", cmdFile(), "/grant", "*S-1-5-32-545:(R,W)"); err != nil {
+		return err
+	}
+	return run("icacls", pub, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX")
 }
 
 func readServiceStatus() (ServiceStatus, bool) {
@@ -52,6 +76,58 @@ func readServiceStatus() (ServiceStatus, bool) {
 		return s, false
 	}
 	return s, true
+}
+
+// sendServiceCmd: pause | resume | diag | reconnect. A fresh sequence number makes each request unique.
+func sendServiceCmd(cmd string) error {
+	return os.WriteFile(cmdFile(), []byte(fmt.Sprintf("%d %s", time.Now().UnixNano(), cmd)), 0o644)
+}
+
+func readServiceCmd() (seq, cmd string) {
+	b, _ := readSmallBytes(cmdFile(), 128)
+	seq, cmd, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
+	return
+}
+
+func readSmallBytes(p string, max int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, max))
+}
+
+// serviceCmds carries out what the window asks; requests seen before the service started are ignored.
+func (d *Desk) serviceCmds(ctx context.Context) {
+	last, _ := readServiceCmd()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+		seq, cmd := readServiceCmd()
+		if seq == "" || seq == last {
+			continue
+		}
+		last = seq
+		switch cmd {
+		case "pause":
+			d.setPaused(true)
+			d.addLog("info", "доступ приостановлен пользователем")
+		case "resume":
+			d.setPaused(false)
+			d.addLog("info", "доступ возобновлён пользователем")
+		case "diag":
+			if st, _ := d.snapshot(); !st.DiagBusy {
+				resetProxyCache()
+				go d.runDiag(ctx)
+			}
+		case "reconnect":
+			d.reconnect()
+		}
+	}
 }
 
 // serviceState: "" = not installed, else running / stopped / starting...
@@ -155,14 +231,14 @@ func deskInstallService(exe, fromData string) error {
 			}
 		}
 	}
-	// the window of any user may read the status (id, online) - nothing secret in it
-	_ = os.WriteFile(statusFile(), []byte("{}"), 0o644)
-	_ = run("icacls", statusFile(), "/grant", "*S-1-5-32-545:R")
+	if err := ensurePublic(); err != nil {
+		return err
+	}
 	id := readSmall(filepath.Join(dd, "id.txt"))
-	desc := "Удалённая помощь: доступ оператора через сервер помощи (mcpdesk). ID " + id
+	desc := "Удалённая помощь: доступ оператора через сервер помощи (mcp016desk). ID " + id
 	s, err := m.OpenService(deskSvcName)
 	if err != nil {
-		s, err = m.CreateService(deskSvcName, dst, mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Удалённая помощь (mcpdesk)", Description: desc}, "desk-service")
+		s, err = m.CreateService(deskSvcName, dst, mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Удалённая помощь 016 (mcp016desk)", Description: desc}, "desk-service")
 		if err != nil {
 			return fmt.Errorf("create service: %w", err)
 		}
@@ -201,9 +277,10 @@ func deskUninstallService(self bool) error {
 		}
 	}
 	dd := serviceDataDir()
-	for _, f := range []string{"host_ed25519", "status.json", "id.txt", "consent.txt"} {
+	for _, f := range []string{"host_ed25519", "id.txt", "consent.txt"} {
 		_ = os.Remove(filepath.Join(dd, f))
 	}
+	_ = os.RemoveAll(publicDir())
 	exe := deskServiceExe()
 	for _, f := range []string{exe, exe + ".old"} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -225,10 +302,12 @@ func (h *deskService) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- 
 		_ = os.WriteFile(filepath.Join(serviceDataDir(), "start-error.txt"), []byte(time.Now().Format(time.RFC3339)+" "+err.Error()+"\r\n"), 0o600)
 		return true, 1
 	}
+	_ = ensurePublic()
 	cleanupOld(exe)
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := make(chan struct{})
 	go d.keepAwake(stop)
+	go d.serviceCmds(ctx)
 	go func() { // keep the status file for the window fresh
 		for {
 			d.writeServiceStatus()
@@ -326,15 +405,27 @@ func cmdDesk(conf *DeskConf, args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	stop := make(chan struct{})
-	defer close(stop)
-	if st := serviceState(); st != "" {
-		ui.serviceMode(ctx)
-		return nil
+	for !ui.quit {
+		if serviceState() != "" {
+			if !ui.serviceMode(ctx) {
+				return nil
+			}
+			*takeover = true
+		}
+		link, stopLink := context.WithCancel(ctx)
+		stop := make(chan struct{})
+		go d.keepAwake(stop)
+		done := make(chan struct{})
+		go func() { d.run(link, *takeover); close(done) }()
+		toService := ui.loop(link)
+		stopLink()
+		close(stop)
+		<-done
+		if !toService {
+			return nil
+		}
+		*takeover = true // when the service goes away, take the id back without waiting
 	}
-	go d.keepAwake(stop)
-	go d.run(ctx, *takeover)
-	ui.loop(ctx, cancel)
 	return nil
 }
 

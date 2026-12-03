@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	version = "0.2.0"
+	version = "0.2.1"
 	svcName = "mcpwin"
 	fwRule  = "mcpwin (mcpgw gateway)"
 )
@@ -49,13 +49,13 @@ func main() {
 	if len(os.Args) < 2 || os.Args[1] == "desk" || os.Args[1] == "desk-service" || strings.HasPrefix(os.Args[1], "-") {
 		if conf == nil {
 			if cerr != nil {
-				fmt.Fprintln(os.Stderr, "mcpdesk: configuration:", cerr)
+				fmt.Fprintln(os.Stderr, "mcp016desk: configuration:", cerr)
 				os.Exit(1)
 			}
 			if len(os.Args) < 2 {
 				usage()
 			}
-			fmt.Fprintln(os.Stderr, "mcpdesk: this copy has no gateway configuration; download it from the gateway page")
+			fmt.Fprintln(os.Stderr, "mcp016desk: this copy has no gateway configuration; download it from the gateway page")
 			os.Exit(1)
 		}
 		var err error
@@ -69,7 +69,7 @@ func main() {
 			err = cmdDesk(conf, args)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "mcpdesk:", err)
+			fmt.Fprintln(os.Stderr, "mcp016desk:", err)
 			fmt.Fprintln(os.Stderr, "Нажмите Enter, чтобы закрыть окно.")
 			var b [1]byte
 			_, _ = os.Stdin.Read(b[:])

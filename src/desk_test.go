@@ -163,10 +163,10 @@ func TestDeskE2E(t *testing.T) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(page), "test-gw") || !strings.Contains(string(page), "/dl/mcpdesk.exe") {
+	if !strings.Contains(string(page), "test-gw") || !strings.Contains(string(page), "/dl/mcp016desk.exe") {
 		t.Fatalf("page: %s", page)
 	}
-	resp, err = http.Get(url + "/dl/mcpdesk.exe")
+	resp, err = http.Get(url + "/dl/mcp016desk.exe")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestDeskE2E(t *testing.T) {
 	if string(exe[len(exe)-8:]) != "MCPDESK1" {
 		t.Fatal("download has no configuration trailer")
 	}
-	desk := filepath.Join(T, "mcpdesk.exe")
+	desk := filepath.Join(T, "mcp016desk.exe")
 	if err := os.WriteFile(desk, exe, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestDeskE2E(t *testing.T) {
 	if s := rd("list", rdArgs{}); !strings.Contains(s, host) || !strings.Contains(s, "online") {
 		t.Fatalf("list: %s", s)
 	}
-	if s := rd("status", rdArgs{}); !strings.Contains(s, "mcpdesk") {
+	if s := rd("status", rdArgs{}); !strings.Contains(s, "mcp016desk") {
 		t.Fatalf("status: %s", s)
 	}
 	exec1 := func(x execArgs) string {
