@@ -210,19 +210,20 @@ type ctrlMsg struct {
 }
 
 type helloMsg struct {
-	T        string `json:"t"`
-	Key      string `json:"key"`
-	Sig      string `json:"sig"`
-	WantID   int    `json:"want_id"`
-	Host     string `json:"host"`
-	User     string `json:"user"`
-	OS       string `json:"os"`
-	Ver      string `json:"ver"`
-	Mode     string `json:"mode"`
-	Elevated bool   `json:"elevated"`
-	Paused   bool   `json:"paused"`
-	Sessions int    `json:"sessions"`
-	Takeover bool   `json:"takeover"`
+	T        string  `json:"t"`
+	Key      string  `json:"key"`
+	Sig      string  `json:"sig"`
+	WantID   int     `json:"want_id"`
+	Host     string  `json:"host"`
+	User     string  `json:"user"`
+	OS       string  `json:"os"`
+	Ver      string  `json:"ver"`
+	Mode     string  `json:"mode"`
+	Elevated bool    `json:"elevated"`
+	Paused   bool    `json:"paused"`
+	Sessions int     `json:"sessions"`
+	Takeover bool    `json:"takeover"`
+	HW       *deskHW `json:"hw,omitempty"`
 }
 
 type stateMsg struct {
@@ -384,7 +385,7 @@ func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
 	}
 	hello := helloMsg{T: "hello", Key: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(d.key.PublicKey()))),
 		Sig: base64.StdEncoding.EncodeToString(ssh.Marshal(sig)), WantID: want, Host: host, User: consoleUser(d.service),
-		OS: osVersion(), Ver: version, Mode: mode, Elevated: isElevated(), Paused: paused, Sessions: sessions, Takeover: takeover}
+		OS: osVersion(), Ver: version, Mode: mode, Elevated: isElevated(), Paused: paused, Sessions: sessions, Takeover: takeover, HW: hardware()}
 	if err := enc.Encode(hello); err != nil {
 		return err
 	}

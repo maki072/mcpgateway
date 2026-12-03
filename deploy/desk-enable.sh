@@ -26,6 +26,14 @@ if ! grep -q '"desk"' $CONF; then
   AU="${AGENT_URL:-}" perl -0pi -e '$au = $ENV{AU} ? qq(\n    "agent_url": "$ENV{AU}",) : ""; s/\A\s*\{/{\n  "desk": {$au\n    "binary": "\/usr\/local\/share\/mcpgw\/mcpwin-windows-amd64.exe",\n    "ro_key": "\/etc\/mcpgw\/keys\/desk_ro",\n    "rw_key": "\/etc\/mcpgw\/keys\/desk_rw"\n  },/' $CONF
 fi
 
+# v0.3.2+: the web UI changes the passphrase in place, so auth.json (only) must be writable for the service
+UNIT=/etc/systemd/system/mcpgw.service
+if [ -f $UNIT ] && ! grep -q 'ReadWritePaths=/etc/mcpgw/auth.json' $UNIT; then
+  cp -a $UNIT /root/mcpgw.service.bak-$ts
+  sed -i 's|^ReadOnlyPaths=/etc/mcpgw$|ReadWritePaths=/etc/mcpgw/auth.json\nReadOnlyPaths=/etc/mcpgw|' $UNIT
+  systemctl daemon-reload
+fi
+
 install -m 0755 mcpgw-linux-amd64 /usr/local/bin/mcpgw
 systemctl restart mcpgw
 port=$(grep -o '"listen": *"[^"]*"' $CONF | grep -o '[0-9]*"$' | tr -d '"')

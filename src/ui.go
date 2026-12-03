@@ -117,6 +117,8 @@ func (a *App) uiRoutes(m *http.ServeMux) {
 	m.HandleFunc("/ui/api/index", g(a.uiAuth(a.uiIndex)))
 	m.HandleFunc("/ui/api/stats", g(a.uiAuth(a.uiStats)))
 	m.HandleFunc("/ui/api/audit", g(a.uiAuth(a.uiAudit)))
+	m.HandleFunc("/ui/api/pcs", g(a.uiAuth(a.uiPCs)))
+	m.HandleFunc("/ui/api/password", g(a.uiAuth(a.uiPassword)))
 }
 
 func jerr(w http.ResponseWriter, code int, msg string) {

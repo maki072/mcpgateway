@@ -87,6 +87,7 @@ type adapterInfo struct {
 	IPs      []net.IP
 	Gateways []net.IP
 	DNS      []net.IP
+	MAC      string
 }
 
 func adapters() []adapterInfo {
@@ -108,6 +109,9 @@ func adapters() []adapterInfo {
 			continue
 		}
 		ai := adapterInfo{Name: windows.UTF16PtrToString(a.FriendlyName)}
+		if n := a.PhysicalAddressLength; n == 6 {
+			ai.MAC = net.HardwareAddr(a.PhysicalAddress[:n]).String()
+		}
 		for u := a.FirstUnicastAddress; u != nil; u = u.Next {
 			if ip := u.Address.IP(); ip != nil && ip.To4() != nil {
 				ai.IPs = append(ai.IPs, ip)

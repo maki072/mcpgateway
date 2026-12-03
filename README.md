@@ -39,8 +39,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.3.1:
-`5b7d2d82dc3307656b90a9d0efebbaa8b5928e932e6cf952455b12fece063a26`
+Expected SHA-256 for v0.3.2:
+`1425abca52fe922901ec01bb965889a96c9e556ae560cc40bdfeee4a1964f142`
 
 ## Test
 
@@ -152,6 +152,12 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.3.2
+- Web UI, tab «Компьютеры»: every remote-help PC with its state (online since / last seen), public and local IPs, MAC, Windows, agent version, mode and rights, CPU, memory, model, board, video, disks, boot time; a name and a note per PC (also `rd op=name`, shown in `rd list`), and «Забыть». Hardware comes from agents 0.2.2+ on connect.
+- Web UI: password change (current password required; other web sessions are signed out; the old `auth.json` is copied to the state directory first). The unit gets `ReadWritePaths=/etc/mcpgw/auth.json` (the rest of `/etc/mcpgw` stays read-only); `deploy/desk-enable.sh` adds it.
+- Minimum passphrase length is 10 characters (`mcpgw setup` and the web UI).
+- `mcpwin` v0.2.2: sends the hardware summary.
 
 ### v0.3.1
 - The download is `mcp016desk.exe` (service `mcp016desk`), with the 016.help icon (`winagent/res`: `icon.ps1` draws it, `go run res/gensyso.go` packs it into `rsrc_windows_amd64.syso`).

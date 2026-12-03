@@ -18,9 +18,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const pbkdf2Iter = 600000
@@ -82,12 +84,7 @@ func (a *AuthFile) needTOTP() bool { return a.TOTPSecret != "" }
 // verify checks passphrase and a TOTP code (+-1 step); a code can be used only once.
 // With skipTOTP the code is ignored (trusted networks only).
 func (a *AuthFile) verify(pass, code string, skipTOTP bool) bool {
-	salt, err := hex.DecodeString(a.Salt)
-	if err != nil {
-		return false
-	}
-	h, err := hashPass(pass, salt, a.Iter)
-	passOK := err == nil && subtle.ConstantTimeCompare([]byte(h), []byte(a.Hash)) == 1
+	passOK := a.checkPass(pass)
 	if !a.needTOTP() || skipTOTP {
 		return passOK
 	}
@@ -122,14 +119,10 @@ func runSetup(args []string) int {
 		fmt.Fprintf(os.Stderr, "%s already exists; remove it first to re-run setup\n", *path)
 		return 1
 	}
-	p1 := readSecret("New passphrase (min 20 chars, 16 with -totp): ")
+	p1 := readSecret(fmt.Sprintf("New passphrase (min %d chars): ", minPassLen))
 	p2 := readSecret("Repeat passphrase: ")
-	minLen := 20
-	if *useTOTP {
-		minLen = 16
-	}
-	if p1 != p2 || len(p1) < minLen {
-		fmt.Fprintf(os.Stderr, "passphrases differ or are shorter than %d characters\n", minLen)
+	if p1 != p2 || utf8.RuneCountInString(p1) < minPassLen {
+		fmt.Fprintf(os.Stderr, "passphrases differ or are shorter than %d characters\n", minPassLen)
 		return 1
 	}
 	salt := make([]byte, 16)
@@ -297,4 +290,59 @@ func randToken(n int) string {
 func sha(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
+}
+
+// minPassLen is the shortest passphrase accepted by setup and by the web UI.
+const minPassLen = 10
+
+// checkPass checks only the passphrase (an already signed-in operator changing it).
+func (a *AuthFile) checkPass(pass string) bool {
+	a.mu.Lock()
+	salt, hash, iter := a.Salt, a.Hash, a.Iter
+	a.mu.Unlock()
+	s, err := hex.DecodeString(salt)
+	if err != nil {
+		return false
+	}
+	h, err := hashPass(pass, s, iter)
+	return err == nil && subtle.ConstantTimeCompare([]byte(h), []byte(hash)) == 1
+}
+
+// setPass stores a new passphrase. The file is rewritten in place (its directory may be read-only
+// for the service); the previous version is copied to backupDir first. It returns the copy's path.
+func (a *AuthFile) setPass(path, pass, backupDir string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	bak := filepath.Join(backupDir, "auth.json.bak-"+time.Now().UTC().Format("20060102-150405"))
+	if err := os.WriteFile(bak, raw, 0o600); err != nil {
+		return "", fmt.Errorf("backup: %w", err)
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	h, err := hashPass(pass, salt, pbkdf2Iter)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := AuthFile{Salt: hex.EncodeToString(salt), Hash: h, Iter: pbkdf2Iter, TOTPSecret: a.TOTPSecret}
+	out, _ := json.MarshalIndent(&next, "", "  ")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(out)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.WriteFile(path, raw, 0o600) // put the old one back
+		return "", err
+	}
+	a.Salt, a.Hash, a.Iter = next.Salt, next.Hash, next.Iter
+	return bak, nil
 }

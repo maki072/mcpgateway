@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	version = "0.2.1"
+	version = "0.2.2"
 	svcName = "mcpwin"
 	fwRule  = "mcpwin (mcpgw gateway)"
 )

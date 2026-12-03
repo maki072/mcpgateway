@@ -26,6 +26,8 @@ SystemCallArchitectures=native
 CapabilityBoundingSet=
 AmbientCapabilities=
 ReadWritePaths=/srv/mcp /var/lib/mcpgw /var/log/mcpgw
+# the web UI changes the passphrase in place; the rest of /etc/mcpgw stays read-only
+ReadWritePaths=/etc/mcpgw/auth.json
 ReadOnlyPaths=/etc/mcpgw
 
 [Install]

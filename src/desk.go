@@ -103,11 +103,13 @@ type deskAgent struct {
 	Ver      string    `json:"ver"`
 	Mode     string    `json:"mode"`
 	IP       string    `json:"ip"`
+	Name     string    `json:"name,omitempty"` // given by the operator in the web UI
 	Note     string    `json:"note,omitempty"`
 	First    time.Time `json:"first"`
 	LastSeen time.Time `json:"last_seen"`
 	Used     bool      `json:"used,omitempty"` // the operator opened a session at least once
 	Elevated bool      `json:"elevated"`
+	HW       *deskHW   `json:"hw,omitempty"`
 }
 
 type deskLive struct {
@@ -331,19 +333,20 @@ func rateOK(m map[string][]time.Time, key string, n int, per time.Duration) bool
 }
 
 type agentHello struct {
-	T        string `json:"t"`
-	Key      string `json:"key"`
-	Sig      string `json:"sig"`
-	WantID   int    `json:"want_id"`
-	Host     string `json:"host"`
-	User     string `json:"user"`
-	OS       string `json:"os"`
-	Ver      string `json:"ver"`
-	Mode     string `json:"mode"`
-	Elevated bool   `json:"elevated"`
-	Paused   bool   `json:"paused"`
-	Sessions int    `json:"sessions"`
-	Takeover bool   `json:"takeover"`
+	T        string  `json:"t"`
+	Key      string  `json:"key"`
+	Sig      string  `json:"sig"`
+	WantID   int     `json:"want_id"`
+	Host     string  `json:"host"`
+	User     string  `json:"user"`
+	OS       string  `json:"os"`
+	Ver      string  `json:"ver"`
+	Mode     string  `json:"mode"`
+	Elevated bool    `json:"elevated"`
+	Paused   bool    `json:"paused"`
+	Sessions int     `json:"sessions"`
+	Takeover bool    `json:"takeover"`
+	HW       *deskHW `json:"hw"`
 }
 
 type agentState struct {
@@ -401,14 +404,6 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 		fail("подпись не прошла проверку")
 		return
 	}
-	clipS := func(s string, n int) string {
-		return clip(strings.Map(func(r rune) rune {
-			if r < 32 {
-				return -1
-			}
-			return r
-		}, s), n)
-	}
 	h.mu.Lock()
 	id, known := h.byKey[key]
 	if !known {
@@ -433,6 +428,9 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 	ag := h.agents[id]
 	ag.Host, ag.User, ag.OS, ag.Ver, ag.Mode = clipS(hello.Host, 64), clipS(hello.User, 96), clipS(hello.OS, 96), clipS(hello.Ver, 24), clipS(hello.Mode, 16)
 	ag.IP, ag.LastSeen, ag.Elevated = ip, time.Now(), hello.Elevated
+	if hello.HW != nil {
+		ag.HW = hello.HW.clean()
+	}
 	lv := &deskLive{id: id, conn: ws, out: make(chan any, 32), since: time.Now(), ip: ip, paused: hello.Paused,
 		sessions: hello.Sessions, elevated: hello.Elevated, user: ag.User, done: make(chan struct{})}
 	old := h.live[id]
@@ -847,6 +845,9 @@ func (a *App) deskList() string {
 		if ag.Note != "" {
 			extra = " note=" + strconv.Quote(ag.Note)
 		}
+		if ag.Name != "" {
+			extra = " name=" + strconv.Quote(ag.Name) + extra
+		}
 		fmt.Fprintf(&sb, "pc-%05d\t%s\t%s\t%s\tuser=%s\t%s\t%s\tv%s\tip=%s%s\n", id, state, ag.Mode, rights, ag.User, ag.Host, ag.OS, ag.Ver, ag.IP, extra)
 	}
 	if len(ids) == 0 {
@@ -901,4 +902,38 @@ func (a *App) deskTell(id int, text string) {
 		default:
 		}
 	}
+}
+
+// clipS drops control characters and clips: for text that agents report about themselves.
+func clipS(s string, n int) string {
+	return clip(strings.Map(func(r rune) rune {
+		if r < 32 {
+			return -1
+		}
+		return r
+	}, s), n)
+}
+
+// deskName sets the operator's name for a PC ("" clears it); names are unique, case-insensitively.
+func (a *App) deskName(id int, name string) (string, error) {
+	h := a.desk
+	name = clipS(strings.TrimSpace(name), 60)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ag := h.agents[id]
+	if ag == nil {
+		return "", fmt.Errorf("pc-%05d is not registered", id)
+	}
+	if name != "" {
+		for oid, o := range h.agents {
+			if oid != id && strings.EqualFold(o.Name, name) {
+				return "", fmt.Errorf("имя %q уже у pc-%05d", name, oid)
+			}
+		}
+	}
+	ag.Name = name
+	if name == "" {
+		return fmt.Sprintf("имя pc-%05d убрано", id), h.saveLocked()
+	}
+	return fmt.Sprintf("pc-%05d теперь называется %q", id, name), h.saveLocked()
 }

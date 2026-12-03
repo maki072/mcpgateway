@@ -206,6 +206,12 @@ func TestDeskE2E(t *testing.T) {
 	}
 	host := fmt.Sprintf("pc-%05d", id)
 	t.Logf("agent online as %s", host)
+	a.desk.mu.Lock()
+	hw := a.desk.agents[id].HW
+	a.desk.mu.Unlock()
+	if hw == nil || hw.CPU == "" || hw.RAMMB == 0 || len(hw.Disks) == 0 {
+		t.Fatalf("no hardware summary from the agent: %+v", hw)
+	}
 
 	rd := func(op string, x rdArgs) string {
 		x.ID = host
