@@ -143,6 +143,8 @@ ssh-keygen -t ed25519 -N "" -f /etc/mcpgw/keys/desk_rw
           "ro_key": "/etc/mcpgw/keys/desk_ro", "rw_key": "/etc/mcpgw/keys/desk_rw" }
 ```
 
+To upgrade a running gateway in place, copy `bin/mcpgw-linux-amd64`, `bin/mcpwin-windows-amd64.exe` and `deploy/desk-enable.sh` into the container and run the script as root: it keeps backups, creates the keys there, adds the `desk` block (set `AGENT_URL=` when agents must dial another address than `public_url`), restarts the service and rolls back if `/agent/ping` does not answer.
+
 Optional: `name` (shown to users, default the host of `public_url`), `agent_url` (default `public_url`), `agent_cidrs`, `tls_pin`, `max_agents` (2000), `max_online` (300), `forget_days` (30), and the paths `registry`, `known_hosts`, `socket` (default next to `state_file`). The page and `/dl/mcpdesk.exe` are on the gateway's main listener.
 
 End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2E=1 go test -run DeskE2E .`
