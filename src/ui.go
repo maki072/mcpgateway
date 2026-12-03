@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -718,10 +717,8 @@ func (a *App) uiStats(w http.ResponseWriter, r *http.Request) {
 	a.st.mu.Lock()
 	srv["oauth_clients"], srv["oauth_tokens"] = len(a.st.Clients), len(a.st.Tokens)
 	a.st.mu.Unlock()
-	var sf syscall.Statfs_t
-	if syscall.Statfs(filepath.Dir(a.cfg.KBDB), &sf) == nil {
-		srv["disk_free_bytes"] = int64(sf.Bavail) * int64(sf.Bsize)
-		srv["disk_total_bytes"] = int64(sf.Blocks) * int64(sf.Bsize)
+	if free, total, ok := diskSpace(filepath.Dir(a.cfg.KBDB)); ok {
+		srv["disk_free_bytes"], srv["disk_total_bytes"] = free, total
 	}
 	out["server"] = srv
 	out["audit"] = a.auditStats()

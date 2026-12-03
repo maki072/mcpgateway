@@ -10,12 +10,15 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 func randHex(n int) string {
@@ -80,7 +83,18 @@ func (s *Server) selfPath(p string) bool {
 	if within(s.scratch, p) && !samePath(s.scratch, p) {
 		return false
 	}
+	if s.desk != nil { // mcpdesk runs from wherever it was downloaded: only the program file itself is off limits
+		return within(s.cfg.DataDir, p) || samePath(s.exePath, p)
+	}
 	return within(s.cfg.DataDir, p) || within(s.exeDir, p)
+}
+
+// selfDirs: names whose mention in an opaque command (cmd, Start-Process, ...) is refused.
+func (s *Server) selfDirs() []string {
+	if s.desk != nil {
+		return []string{s.cfg.DataDir, s.exePath}
+	}
+	return []string{s.cfg.DataDir, s.exeDir}
 }
 
 type plan struct {
@@ -111,6 +125,13 @@ func (s *Server) planTargets(ts []Target) plan {
 				pl.raise(lvDisruptive, "%s target %s is not a literal path, so no backup can be made", t.Op, t.Path)
 			} else {
 				pl.notes = append(pl.notes, "no backup: target "+t.Path+" is not a literal path")
+			}
+			continue
+		}
+		if t.Op == "registry" {
+			if k := regKey(t.Path); k != "" && !seen["reg:"+strings.ToLower(k)] {
+				seen["reg:"+strings.ToLower(k)] = true
+				pl.items = append(pl.items, "reg:"+k)
 			}
 			continue
 		}
@@ -216,6 +237,7 @@ func measureTree(root string, maxFiles int, maxBytes int64) (int, int64) {
 
 type bEntry struct {
 	Orig  string `json:"orig"`
+	Reg   bool   `json:"reg,omitempty"` // registry key exported with reg.exe (Orig is the key name)
 	Dir   bool   `json:"dir"`
 	Files int    `json:"files"`
 	Bytes int64  `json:"bytes"`
@@ -295,6 +317,17 @@ func (s *Server) backup(items []string, cmd string) (string, error) {
 	root := filepath.Join(s.backupRoot(), id)
 	m := manifest{ID: id, Time: time.Now().Format(time.RFC3339), Cmd: clip(maskSecrets(cmd), 500)}
 	for _, it := range items {
+		if k, ok := strings.CutPrefix(it, "reg:"); ok {
+			saved, err := exportRegKey(k, filepath.Join(root, "reg", fmt.Sprintf("%d.reg", len(m.Entries))))
+			if err != nil {
+				_ = os.RemoveAll(root)
+				return "", fmt.Errorf("backup of registry key %s failed: %v", k, err)
+			}
+			if saved {
+				m.Entries = append(m.Entries, bEntry{Orig: k, Reg: true, Files: 1})
+			}
+			continue
+		}
 		fi, err := os.Lstat(it)
 		if err != nil {
 			continue
@@ -383,6 +416,10 @@ func (s *Server) restore(id string) (string, error) {
 	root := filepath.Join(s.backupRoot(), id)
 	var current []string
 	for _, e := range m.Entries {
+		if e.Reg {
+			current = append(current, "reg:"+e.Orig)
+			continue
+		}
 		fi, err := os.Lstat(e.Orig)
 		if err != nil {
 			continue
@@ -400,7 +437,15 @@ func (s *Server) restore(id string) (string, error) {
 		return "", err
 	}
 	var sb strings.Builder
-	for _, e := range m.Entries {
+	for i, e := range m.Entries {
+		if e.Reg {
+			out, rerr := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "reg.exe"), "import", filepath.Join(root, "reg", fmt.Sprintf("%d.reg", i))).CombinedOutput()
+			if rerr != nil {
+				return sb.String(), fmt.Errorf("restore of registry key %s failed: %v: %s", e.Orig, rerr, strings.TrimSpace(string(out)))
+			}
+			fmt.Fprintf(&sb, "restored registry key %s (values from the backup are written back; values added later stay)\n", e.Orig)
+			continue
+		}
 		if e.Dir {
 			_, _, err = copyTree(storePath(root, e.Orig), e.Orig)
 		} else {
@@ -577,4 +622,26 @@ func (s *Server) scpSink(ch io.ReadWriter, path, cmd string) (string, error) {
 	}
 	_, _ = ch.Write([]byte{0})
 	return id, nil
+}
+
+// exportRegKey saves a registry key with reg.exe. A key that does not exist yet is not an error (saved=false).
+func exportRegKey(key, file string) (saved bool, err error) {
+	root, sub, _ := strings.Cut(key, `\`)
+	hive := registry.LOCAL_MACHINE
+	if root == "HKCU" {
+		hive = registry.CURRENT_USER
+	}
+	k, oerr := registry.OpenKey(hive, sub, registry.READ)
+	if oerr != nil {
+		return false, nil // nothing there yet: nothing to lose
+	}
+	k.Close()
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return false, err
+	}
+	out, err := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "reg.exe"), "export", key, file, "/y").CombinedOutput()
+	if err != nil {
+		return false, fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return true, nil
 }

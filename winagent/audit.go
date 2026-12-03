@@ -14,6 +14,7 @@ const auditMax = 20 << 20
 type Audit struct {
 	mu   sync.Mutex
 	path string
+	hook func(map[string]any) // mcpdesk: shows events in the console window
 }
 
 var secretRe = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)\w*["']?\s*[=:]\s*|-(?:password|credential|asplaintext)\s+)("[^"]*"|'[^']*'|\S+)`)
@@ -30,6 +31,9 @@ func (a *Audit) log(m map[string]any) {
 	b, err := json.Marshal(m)
 	if err != nil {
 		return
+	}
+	if a.hook != nil {
+		a.hook(m)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

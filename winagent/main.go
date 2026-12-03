@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	version = "0.1.0"
+	version = "0.2.0"
 	svcName = "mcpwin"
 	fwRule  = "mcpwin (mcpgw gateway)"
 )
@@ -41,8 +41,41 @@ func usage() {
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		usage()
+	if len(os.Args) >= 2 && os.Args[1] == "desk-helper" {
+		os.Exit(cmdDeskHelper(os.Args[2:]))
+	}
+	self, _ := os.Executable()
+	conf, cerr := readDeskConf(self)
+	if len(os.Args) < 2 || os.Args[1] == "desk" || os.Args[1] == "desk-service" || strings.HasPrefix(os.Args[1], "-") {
+		if conf == nil {
+			if cerr != nil {
+				fmt.Fprintln(os.Stderr, "mcpdesk: configuration:", cerr)
+				os.Exit(1)
+			}
+			if len(os.Args) < 2 {
+				usage()
+			}
+			fmt.Fprintln(os.Stderr, "mcpdesk: this copy has no gateway configuration; download it from the gateway page")
+			os.Exit(1)
+		}
+		var err error
+		if len(os.Args) >= 2 && os.Args[1] == "desk-service" {
+			err = cmdDeskService(conf)
+		} else {
+			args := os.Args[1:]
+			if len(args) > 0 && args[0] == "desk" {
+				args = args[1:]
+			}
+			err = cmdDesk(conf, args)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "mcpdesk:", err)
+			fmt.Fprintln(os.Stderr, "Нажмите Enter, чтобы закрыть окно.")
+			var b [1]byte
+			_, _ = os.Stdin.Read(b[:])
+			os.Exit(1)
+		}
+		return
 	}
 	var err error
 	switch os.Args[1] {

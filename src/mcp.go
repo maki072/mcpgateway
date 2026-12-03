@@ -53,6 +53,9 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("/mcp", a.gate(a.apiNets, a.mcp))
 	m.HandleFunc("/up/", a.uploadPut) // one-time file intake, trusted networks only (checked inside)
 	a.uiRoutes(m)
+	if a.desk != nil {
+		a.desk.routes(m)
+	}
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
 	return secure(m)
 }
@@ -179,15 +182,21 @@ func (a *App) callTool(r *http.Request, cid string, params json.RawMessage) (any
 	for k, v := range logFields {
 		ev[k] = v
 	}
+	delete(ev, "_image")
 	if err != nil {
 		ev["error"] = err.Error()
 		a.audit.log(ev)
 		return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Error: " + err.Error()}}}, nil
 	}
+	content := []map[string]any{{"type": "text", "text": text}}
+	if img, ok := ev["_image"].(map[string]string); ok { // a tool may return one picture (rd screenshot)
+		delete(ev, "_image")
+		content = append(content, map[string]any{"type": "image", "data": img["data"], "mimeType": img["mime"]})
+	}
 	ev["out_bytes"] = len(text)
 	ev["in_bytes"] = len(p.Arguments)
 	a.audit.log(ev)
-	return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}, nil
+	return map[string]any{"content": content}, nil
 }
 
 // ---- tool schema helpers ----
@@ -392,6 +401,9 @@ func baseTools() []tool {
 				for _, n := range names {
 					h := a.cfg.Hosts[n]
 					fmt.Fprintf(&sb, "%s\t%s:%d\tro_user=%s\twrite=%v\t%s\n", n, h.Addr, h.Port, h.ROUser, h.RWUser != "", h.Desc)
+				}
+				if a.desk != nil {
+					sb.WriteString("\nWindows PCs (mcpdesk, host pc-<id>; details: rd op=list):\n" + a.deskList())
 				}
 				return sb.String(), nil, nil
 			}},

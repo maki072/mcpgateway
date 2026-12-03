@@ -25,6 +25,8 @@ type Server struct {
 	sshCfg    *ssh.ServerConfig
 	exeDir    string
 	winDir    string
+	exePath   string
+	desk      *Desk  // set when running as mcpdesk (remote help over the gateway link)
 	workDir   string // command scripts and the analyzer (agent-only)
 	scratch   string // working directory of commands
 	protected []string
@@ -38,7 +40,7 @@ type Server struct {
 
 func newServer(cfg *Config) (*Server, error) {
 	exe, _ := os.Executable()
-	s := &Server{cfg: cfg, exeDir: filepath.Dir(exe), winDir: os.Getenv("SystemRoot"), started: time.Now(),
+	s := &Server{cfg: cfg, exeDir: filepath.Dir(exe), exePath: exe, winDir: os.Getenv("SystemRoot"), started: time.Now(),
 		sem: make(chan struct{}, cfg.MaxSessions)}
 	s.workDir = filepath.Join(cfg.DataDir, "work")
 	s.scratch = filepath.Join(cfg.DataDir, "scratch")
@@ -145,6 +147,10 @@ func (s *Server) serve(ctx context.Context) error {
 
 func (s *Server) handleConn(ctx context.Context, nc net.Conn, remote string) {
 	defer nc.Close()
+	if s.desk != nil {
+		s.desk.connDelta(+1)
+		defer s.desk.connDelta(-1)
+	}
 	_ = nc.SetDeadline(time.Now().Add(20 * time.Second))
 	sc, chans, reqs, err := ssh.NewServerConn(nc, s.sshCfg)
 	if err != nil {
@@ -304,7 +310,7 @@ func (s *Server) exec(ctx context.Context, x *sess, line string, ch ssh.Channel)
 		return c
 	}
 
-	v := classifyRW(line, an, []string{s.cfg.DataDir, s.exeDir})
+	v := classifyRW(line, an, s.selfDirs())
 	pl := s.planTargets(v.Targets)
 	for _, w := range pl.why {
 		v.raise(pl.level, "%s", w)
@@ -318,6 +324,12 @@ func (s *Server) exec(ctx context.Context, x *sess, line string, ch ssh.Channel)
 	}
 	s.rwMu.Lock()
 	defer s.rwMu.Unlock()
+	if v.Level == lvDisruptive && s.desk != nil {
+		if note := s.desk.restorePointOnce(ctx); note != "" {
+			fmt.Fprintf(ch.Stderr(), "[mcpwin: %s]\n", note)
+			ev["restore_point"] = note
+		}
+	}
 	id, err := s.backup(pl.items, line)
 	if err != nil {
 		return deny("%v; nothing was run", err)
@@ -372,9 +384,17 @@ func (s *Server) builtin(ctx context.Context, x *sess, line string, ch ssh.Chann
 		}
 		return n
 	}
+	if s.desk != nil {
+		if code, ok := s.desk.builtin(ctx, x, sub, rest, ch, ev, deny, disruptiveOK); ok {
+			return code
+		}
+	}
 	switch sub {
 	case "help":
 		io.WriteString(ch, helpText)
+		if s.desk != nil {
+			io.WriteString(ch, deskHelpText)
+		}
 		return 0
 	case "info":
 		host, _ := os.Hostname()
@@ -500,7 +520,7 @@ func (s *Server) check(src string) (string, error) {
 	} else {
 		sb.WriteString("read : allowed\n")
 	}
-	v := classifyRW(src, an, []string{s.cfg.DataDir, s.exeDir})
+	v := classifyRW(src, an, s.selfDirs())
 	pl := s.planTargets(v.Targets)
 	for _, w := range pl.why {
 		v.raise(pl.level, "%s", w)

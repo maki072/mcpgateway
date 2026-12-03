@@ -89,11 +89,19 @@ func loadConfig(path string) (*Config, error) {
 	if err := json.Unmarshal(b, c); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
-	if c.Listen == "" {
-		c.Listen = ":2222"
-	}
 	if c.DataDir == "" {
 		c.DataDir = filepath.Dir(path)
+	}
+	if err := c.finish(true); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// finish fills in defaults and parses the keys. withNet: the agent listens itself (mcpwin), so allow_from is required.
+func (c *Config) finish(withNet bool) (err error) {
+	if c.Listen == "" {
+		c.Listen = ":2222"
 	}
 	if c.PowerShell == "" {
 		c.PowerShell = filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`)
@@ -115,30 +123,30 @@ func loadConfig(path string) (*Config, error) {
 		c.BackupMaxTreeMB = 512
 	}
 	if c.nets, err = parseNets(c.AllowFrom); err != nil {
-		return nil, err
+		return err
 	}
-	if len(c.nets) == 0 {
-		return nil, errors.New("allow_from is empty: list the gateway address")
+	if withNet && len(c.nets) == 0 {
+		return errors.New("allow_from is empty: list the gateway address")
 	}
 	if c.ro, err = parseKeys(c.ROKeys); err != nil {
-		return nil, err
+		return err
 	}
 	if c.rw, err = parseKeys(c.RWKeys); err != nil {
-		return nil, err
+		return err
 	}
 	if len(c.ro)+len(c.rw) == 0 {
-		return nil, errors.New("no ro_keys or rw_keys configured")
+		return errors.New("no ro_keys or rw_keys configured")
 	}
 	for k := range c.ro {
 		if _, dup := c.rw[k]; dup {
-			return nil, errors.New("the same key is listed in ro_keys and rw_keys")
+			return errors.New("the same key is listed in ro_keys and rw_keys")
 		}
 	}
 	c.extra = map[string]bool{}
 	for _, x := range c.ROExtraCommands {
 		c.extra[strings.ToLower(strings.TrimSpace(x))] = true
 	}
-	return c, nil
+	return nil
 }
 
 func (c *Config) allowed(ip net.IP) bool {

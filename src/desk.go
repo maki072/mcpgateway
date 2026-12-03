@@ -1,0 +1,903 @@
+package main
+
+// Remote help for Windows PCs (mcpdesk): agents dial in over WebSocket, get a 5-digit id and become
+// ssh hosts "pc-<id>". ssh reaches them through "mcpgw desk-pipe" (ProxyCommand) and a unix socket:
+// the gateway asks the agent over its control link to open a stream, and splices the two.
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type DeskCfg struct {
+	Binary     string   `json:"binary"`      // mcpwin-windows-amd64.exe; served with the gateway configuration appended
+	ROKey      string   `json:"ro_key"`      // gateway private keys for the agents (public halves: <path>.pub)
+	RWKey      string   `json:"rw_key"`      //
+	Name       string   `json:"name"`        // shown to users, default: host of public_url
+	AgentURL   string   `json:"agent_url"`   // what agents dial, default public_url
+	AgentCIDRs []string `json:"agent_cidrs"` // who may download and connect agents, default everyone
+	Registry   string   `json:"registry"`    // default: <dir of state_file>/desk.json
+	KnownHosts string   `json:"known_hosts"` // default: <dir of state_file>/desk_known_hosts
+	Socket     string   `json:"socket"`      // default: <dir of state_file>/desk.sock
+	MaxAgents  int      `json:"max_agents"`  // registered ids, default 2000
+	MaxOnline  int      `json:"max_online"`  // default 300
+	ForgetDays int      `json:"forget_days"` // ids never used by the operator are dropped after this many days offline, default 30
+	TLSPin     []string `json:"tls_pin"`     // optional SPKI SHA-256 pins handed to agents
+}
+
+func (c *Config) deskDefaults() error {
+	d := c.Desk
+	if d == nil {
+		return nil
+	}
+	if d.Binary == "" || d.ROKey == "" || d.RWKey == "" {
+		return errors.New("config: desk needs binary, ro_key and rw_key")
+	}
+	base := filepath.Dir(c.StateFile)
+	if d.Registry == "" {
+		d.Registry = filepath.Join(base, "desk.json")
+	}
+	if d.KnownHosts == "" {
+		d.KnownHosts = filepath.Join(base, "desk_known_hosts")
+	}
+	if d.Socket == "" {
+		d.Socket = filepath.Join(base, "desk.sock")
+	}
+	if d.AgentURL == "" {
+		d.AgentURL = c.PublicURL
+	}
+	if d.Name == "" {
+		if u, err := url.Parse(d.AgentURL); err == nil {
+			d.Name = u.Hostname()
+		}
+	}
+	if len(d.AgentCIDRs) == 0 {
+		d.AgentCIDRs = []string{"0.0.0.0/0", "::/0"}
+	}
+	if d.MaxAgents <= 0 {
+		d.MaxAgents = 2000
+	}
+	if d.MaxOnline <= 0 {
+		d.MaxOnline = 300
+	}
+	if d.ForgetDays <= 0 {
+		d.ForgetDays = 30
+	}
+	for _, p := range []string{d.Socket, d.KnownHosts} {
+		if strings.ContainsAny(p, " \"'") {
+			return fmt.Errorf("config: desk path %q must not contain spaces or quotes", p)
+		}
+	}
+	return nil
+}
+
+type deskAgent struct {
+	ID       int       `json:"id"`
+	Key      string    `json:"key"` // ssh-ed25519 AAAA...
+	Host     string    `json:"host"`
+	User     string    `json:"user"`
+	OS       string    `json:"os"`
+	Ver      string    `json:"ver"`
+	Mode     string    `json:"mode"`
+	IP       string    `json:"ip"`
+	Note     string    `json:"note,omitempty"`
+	First    time.Time `json:"first"`
+	LastSeen time.Time `json:"last_seen"`
+	Used     bool      `json:"used,omitempty"` // the operator opened a session at least once
+	Elevated bool      `json:"elevated"`
+}
+
+type deskLive struct {
+	id       int
+	conn     *wsConn
+	out      chan any
+	since    time.Time
+	ip       string
+	mu       sync.Mutex
+	paused   bool
+	sessions int
+	elevated bool
+	user     string
+	done     chan struct{}
+}
+
+type shotGeom struct {
+	Left, Top int
+	Scale     float64
+	At        time.Time
+}
+
+type deskHub struct {
+	a        *App
+	cfg      *DeskCfg
+	nets     []*net.IPNet
+	roPub    string
+	rwPub    string
+	mu       sync.Mutex
+	agents   map[int]*deskAgent
+	byKey    map[string]int
+	live     map[int]*deskLive
+	pending  map[string]chan net.Conn
+	regTimes map[string][]time.Time // ip -> new registrations
+	dlTimes  map[string][]time.Time
+	shots    map[int]shotGeom
+	dirty    bool
+	binMu    sync.Mutex
+	binCache []byte
+	binMod   time.Time
+	binSum   string
+}
+
+func readPub(path string) (string, error) {
+	b, err := os.ReadFile(path + ".pub")
+	if err != nil {
+		return "", err
+	}
+	f := strings.Fields(string(b))
+	if len(f) < 2 {
+		return "", fmt.Errorf("%s.pub: not an authorized_keys line", path)
+	}
+	return f[0] + " " + f[1], nil
+}
+
+func newDeskHub(a *App) (*deskHub, error) {
+	cfg := a.cfg.Desk
+	h := &deskHub{a: a, cfg: cfg, agents: map[int]*deskAgent{}, byKey: map[string]int{}, live: map[int]*deskLive{},
+		pending: map[string]chan net.Conn{}, regTimes: map[string][]time.Time{}, dlTimes: map[string][]time.Time{}, shots: map[int]shotGeom{}}
+	var err error
+	if h.nets, err = parseCIDRs(cfg.AgentCIDRs); err != nil {
+		return nil, err
+	}
+	if h.roPub, err = readPub(cfg.ROKey); err != nil {
+		return nil, err
+	}
+	if h.rwPub, err = readPub(cfg.RWKey); err != nil {
+		return nil, err
+	}
+	if b, err := os.ReadFile(cfg.Registry); err == nil {
+		var list []*deskAgent
+		if err := json.Unmarshal(b, &list); err != nil {
+			return nil, fmt.Errorf("desk registry: %w", err)
+		}
+		for _, ag := range list {
+			h.agents[ag.ID] = ag
+			h.byKey[ag.Key] = ag.ID
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if _, err := os.Stat(cfg.Binary); err != nil {
+		return nil, fmt.Errorf("desk binary: %w", err)
+	}
+	if err := h.writeKnownHosts(); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// saveLocked writes the registry and the known_hosts file. Caller holds h.mu.
+func (h *deskHub) saveLocked() error {
+	list := make([]*deskAgent, 0, len(h.agents))
+	for _, ag := range h.agents {
+		list = append(list, ag)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	b, _ := json.MarshalIndent(list, "", " ")
+	tmp := h.cfg.Registry + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, h.cfg.Registry); err != nil {
+		return err
+	}
+	h.dirty = false
+	return h.writeKnownHostsLocked()
+}
+
+func (h *deskHub) writeKnownHosts() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.writeKnownHostsLocked()
+}
+
+func (h *deskHub) writeKnownHostsLocked() error {
+	var sb strings.Builder
+	ids := make([]int, 0, len(h.agents))
+	for id := range h.agents {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	for _, id := range ids {
+		fmt.Fprintf(&sb, "pc-%05d %s\n", id, h.agents[id].Key)
+	}
+	tmp := h.cfg.KnownHosts + ".tmp"
+	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, h.cfg.KnownHosts)
+}
+
+// ---- ed25519 ssh key and signature parsing (no x/crypto dependency) ----
+
+func sshString(b []byte) ([]byte, []byte, bool) {
+	if len(b) < 4 {
+		return nil, nil, false
+	}
+	n := binary.BigEndian.Uint32(b)
+	if uint64(n) > uint64(len(b)-4) {
+		return nil, nil, false
+	}
+	return b[4 : 4+n], b[4+n:], true
+}
+
+func parseEd25519(line string) (ed25519.PublicKey, string, error) {
+	f := strings.Fields(line)
+	if len(f) < 2 || f[0] != "ssh-ed25519" {
+		return nil, "", errors.New("agent key must be ssh-ed25519")
+	}
+	wire, err := base64.StdEncoding.DecodeString(f[1])
+	if err != nil {
+		return nil, "", err
+	}
+	typ, rest, ok := sshString(wire)
+	if !ok || string(typ) != "ssh-ed25519" {
+		return nil, "", errors.New("bad key")
+	}
+	pk, rest, ok := sshString(rest)
+	if !ok || len(pk) != ed25519.PublicKeySize || len(rest) != 0 {
+		return nil, "", errors.New("bad key")
+	}
+	return ed25519.PublicKey(pk), f[0] + " " + f[1], nil
+}
+
+func verifySSHSig(pk ed25519.PublicKey, msg []byte, sigB64 string) bool {
+	raw, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil {
+		return false
+	}
+	format, rest, ok := sshString(raw)
+	if !ok || string(format) != "ssh-ed25519" {
+		return false
+	}
+	blob, rest, ok := sshString(rest)
+	if !ok || len(rest) != 0 || len(blob) != ed25519.SignatureSize {
+		return false
+	}
+	return ed25519.Verify(pk, msg, blob)
+}
+
+func fingerprint(key string) string {
+	f := strings.Fields(key)
+	if len(f) < 2 {
+		return ""
+	}
+	wire, _ := base64.StdEncoding.DecodeString(f[1])
+	s := sha256.Sum256(wire)
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(s[:])
+}
+
+// ---- HTTP side ----
+
+func (h *deskHub) routes(m *http.ServeMux) {
+	g := func(f http.HandlerFunc) http.HandlerFunc { return h.a.gate(h.nets, f) }
+	m.HandleFunc("/agent/ping", g(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "mcpdesk-ok\n")
+	}))
+	m.HandleFunc("/agent/link", g(h.handleLink))
+	m.HandleFunc("/agent/stream", g(h.handleStream))
+	m.HandleFunc("/dl/mcpdesk.exe", g(h.handleDownload))
+	m.HandleFunc("/{$}", g(h.handlePage))
+}
+
+func rateOK(m map[string][]time.Time, key string, n int, per time.Duration) bool {
+	cut := time.Now().Add(-per)
+	l := m[key][:0]
+	for _, t := range m[key] {
+		if t.After(cut) {
+			l = append(l, t)
+		}
+	}
+	if len(l) >= n {
+		m[key] = l
+		return false
+	}
+	m[key] = append(l, time.Now())
+	return true
+}
+
+type agentHello struct {
+	T        string `json:"t"`
+	Key      string `json:"key"`
+	Sig      string `json:"sig"`
+	WantID   int    `json:"want_id"`
+	Host     string `json:"host"`
+	User     string `json:"user"`
+	OS       string `json:"os"`
+	Ver      string `json:"ver"`
+	Mode     string `json:"mode"`
+	Elevated bool   `json:"elevated"`
+	Paused   bool   `json:"paused"`
+	Sessions int    `json:"sessions"`
+	Takeover bool   `json:"takeover"`
+}
+
+type agentState struct {
+	T        string `json:"t"`
+	Elevated bool   `json:"elevated"`
+	Paused   bool   `json:"paused"`
+	Sessions int    `json:"sessions"`
+	User     string `json:"user"`
+}
+
+func (h *deskHub) assignLocked(want int) (int, error) {
+	if len(h.agents) >= h.cfg.MaxAgents {
+		return 0, errors.New("на сервере нет мест для новых компьютеров, сообщите оператору")
+	}
+	if want >= 10000 && want <= 99999 {
+		if _, taken := h.agents[want]; !taken {
+			return want, nil
+		}
+	}
+	for i := 0; i < 1000; i++ {
+		n, _ := rand.Int(rand.Reader, big.NewInt(90000))
+		id := int(n.Int64()) + 10000
+		if _, taken := h.agents[id]; !taken {
+			return id, nil
+		}
+	}
+	return 0, errors.New("no free id")
+}
+
+func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
+	ip := ipKey(clientIP(r))
+	ws, err := wsUpgrade(w, r)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+	enc := json.NewEncoder(ws)
+	dec := json.NewDecoder(io.LimitReader(ws, 1<<30))
+	fail := func(msg string) {
+		_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_ = enc.Encode(map[string]string{"t": "error", "msg": msg})
+	}
+	nonce := randToken(24)
+	_ = ws.SetDeadline(time.Now().Add(20 * time.Second))
+	if err := enc.Encode(map[string]string{"t": "challenge", "nonce": nonce, "server": "mcpgw " + version}); err != nil {
+		return
+	}
+	var hello agentHello
+	if err := dec.Decode(&hello); err != nil || hello.T != "hello" {
+		return
+	}
+	pk, key, err := parseEd25519(hello.Key)
+	if err != nil || !verifySSHSig(pk, []byte("mcpdesk-link\x00"+nonce), hello.Sig) {
+		h.a.audit.log(map[string]any{"ev": "desk_auth_fail", "ip": ip})
+		fail("подпись не прошла проверку")
+		return
+	}
+	clipS := func(s string, n int) string {
+		return clip(strings.Map(func(r rune) rune {
+			if r < 32 {
+				return -1
+			}
+			return r
+		}, s), n)
+	}
+	h.mu.Lock()
+	id, known := h.byKey[key]
+	if !known {
+		if !rateOK(h.regTimes, ip, 10, time.Hour) {
+			h.mu.Unlock()
+			fail("слишком много новых подключений с этого адреса, попробуйте позже")
+			return
+		}
+		if id, err = h.assignLocked(hello.WantID); err != nil {
+			h.mu.Unlock()
+			fail(err.Error())
+			return
+		}
+		h.agents[id] = &deskAgent{ID: id, Key: key, First: time.Now()}
+		h.byKey[key] = id
+	}
+	if len(h.live) >= h.cfg.MaxOnline && h.live[id] == nil {
+		h.mu.Unlock()
+		fail("сервер перегружен, попробуйте позже")
+		return
+	}
+	ag := h.agents[id]
+	ag.Host, ag.User, ag.OS, ag.Ver, ag.Mode = clipS(hello.Host, 64), clipS(hello.User, 96), clipS(hello.OS, 96), clipS(hello.Ver, 24), clipS(hello.Mode, 16)
+	ag.IP, ag.LastSeen, ag.Elevated = ip, time.Now(), hello.Elevated
+	lv := &deskLive{id: id, conn: ws, out: make(chan any, 32), since: time.Now(), ip: ip, paused: hello.Paused,
+		sessions: hello.Sessions, elevated: hello.Elevated, user: ag.User, done: make(chan struct{})}
+	old := h.live[id]
+	h.live[id] = lv
+	if !known {
+		if err := h.saveLocked(); err != nil {
+			log.Printf("desk registry save: %v", err)
+		}
+	} else {
+		h.dirty = true
+	}
+	h.mu.Unlock()
+	if old != nil { // a new copy (elevated restart, update, the service) takes over
+		select {
+		case old.out <- map[string]string{"t": "bye", "msg": "replaced"}:
+		default:
+		}
+		go func() { time.Sleep(2 * time.Second); old.conn.Close() }()
+	}
+	h.a.audit.log(map[string]any{"ev": "desk_online", "id": id, "new": !known, "ip": ip, "host": ag.Host, "user": ag.User, "mode": ag.Mode, "ver": ag.Ver, "elevated": ag.Elevated})
+	defer func() {
+		h.mu.Lock()
+		if h.live[id] == lv {
+			delete(h.live, id)
+			if a := h.agents[id]; a != nil {
+				a.LastSeen = time.Now()
+				h.dirty = true
+			}
+		}
+		h.mu.Unlock()
+		close(lv.done)
+		h.a.audit.log(map[string]any{"ev": "desk_offline", "id": id, "secs": int(time.Since(lv.since).Seconds())})
+	}()
+	_ = ws.SetDeadline(time.Time{})
+	if err := enc.Encode(map[string]any{"t": "welcome", "id": id}); err != nil {
+		return
+	}
+	go func() { // writer: queued messages and a ping every 30 s
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			var m any
+			select {
+			case <-lv.done:
+				return
+			case m = <-lv.out:
+			case <-t.C:
+				m = map[string]string{"t": "ping"}
+			}
+			_ = ws.SetWriteDeadline(time.Now().Add(20 * time.Second))
+			if err := enc.Encode(m); err != nil {
+				ws.Close()
+				return
+			}
+		}
+	}()
+	for {
+		_ = ws.SetReadDeadline(time.Now().Add(100 * time.Second))
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return
+		}
+		var st agentState
+		if json.Unmarshal(raw, &st) != nil {
+			return
+		}
+		if st.T == "state" {
+			lv.mu.Lock()
+			lv.paused, lv.sessions, lv.elevated = st.Paused, st.Sessions, st.Elevated
+			if st.User != "" {
+				lv.user = clipS(st.User, 96)
+			}
+			lv.mu.Unlock()
+			h.mu.Lock()
+			if a := h.agents[id]; a != nil {
+				a.Elevated = st.Elevated
+				if st.User != "" {
+					a.User = clipS(st.User, 96)
+				}
+			}
+			h.mu.Unlock()
+		}
+	}
+}
+
+func (h *deskHub) handleStream(w http.ResponseWriter, r *http.Request) {
+	tok := r.Header.Get("X-Desk-Token")
+	h.mu.Lock()
+	ch, ok := h.pending[tok]
+	delete(h.pending, tok)
+	h.mu.Unlock()
+	if !ok || tok == "" {
+		http.Error(w, "unknown stream", http.StatusForbidden)
+		return
+	}
+	ws, err := wsUpgrade(w, r)
+	if err != nil {
+		return
+	}
+	select {
+	case ch <- ws:
+	default:
+		ws.Close()
+	}
+}
+
+// openStream asks an online agent for a new stream (an SSH connection to splice).
+func (h *deskHub) openStream(id int) (net.Conn, error) {
+	h.mu.Lock()
+	lv := h.live[id]
+	if lv == nil {
+		h.mu.Unlock()
+		if h.agents[id] == nil {
+			return nil, fmt.Errorf("pc-%05d is not registered", id)
+		}
+		return nil, fmt.Errorf("pc-%05d is offline (the program is not running or has no network)", id)
+	}
+	lv.mu.Lock()
+	paused := lv.paused
+	lv.mu.Unlock()
+	if paused {
+		h.mu.Unlock()
+		return nil, fmt.Errorf("pc-%05d: the user paused access", id)
+	}
+	tok := randToken(24)
+	ch := make(chan net.Conn, 1)
+	h.pending[tok] = ch
+	if a := h.agents[id]; a != nil && !a.Used {
+		a.Used, h.dirty = true, true
+	}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.pending, tok)
+		h.mu.Unlock()
+	}()
+	select {
+	case lv.out <- map[string]string{"t": "open", "tok": tok}:
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("agent link is busy")
+	}
+	select {
+	case c := <-ch:
+		return c, nil
+	case <-lv.done:
+		return nil, fmt.Errorf("pc-%05d went offline", id)
+	case <-time.After(20 * time.Second):
+		return nil, fmt.Errorf("pc-%05d did not open a session in time", id)
+	}
+}
+
+// serveSocket accepts "mcpgw desk-pipe" connections from ssh's ProxyCommand.
+func (h *deskHub) serveSocket(ctx context.Context) error {
+	_ = os.Remove(h.cfg.Socket)
+	ln, err := net.Listen("unix", h.cfg.Socket)
+	if err != nil {
+		return err
+	}
+	_ = os.Chmod(h.cfg.Socket, 0o600)
+	go func() { <-ctx.Done(); ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			go h.pipeConn(c)
+		}
+	}()
+	return nil
+}
+
+func (h *deskHub) pipeConn(c net.Conn) {
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	br := bufio.NewReader(c)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	id, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		io.WriteString(c, "ERR bad id\n")
+		return
+	}
+	s, err := h.openStream(id)
+	if err != nil {
+		io.WriteString(c, "ERR "+err.Error()+"\n")
+		return
+	}
+	defer s.Close()
+	if _, err := io.WriteString(c, "OK\n"); err != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(s, br); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(c, s); done <- struct{}{} }()
+	<-done
+}
+
+// runDeskPipe is ssh's ProxyCommand: mcpgw desk-pipe <socket> <id>.
+func runDeskPipe(args []string) int {
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: mcpgw desk-pipe <socket> <id>")
+		return 2
+	}
+	c, err := net.Dial("unix", args[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "mcpgw desk-pipe:", err)
+		return 1
+	}
+	defer c.Close()
+	if _, err := io.WriteString(c, args[1]+"\n"); err != nil {
+		return 1
+	}
+	br := bufio.NewReader(c)
+	_ = c.SetReadDeadline(time.Now().Add(40 * time.Second))
+	line, err := br.ReadString('\n')
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "mcpgw desk-pipe: no answer from the gateway")
+		return 1
+	}
+	if !strings.HasPrefix(line, "OK") {
+		fmt.Fprintln(os.Stderr, "mcpdesk: "+strings.TrimSpace(strings.TrimPrefix(line, "ERR ")))
+		return 1
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(c, os.Stdin); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(os.Stdout, br); done <- struct{}{} }()
+	<-done
+	return 0
+}
+
+// maintain saves lastSeen changes and forgets ids nobody used.
+func (h *deskHub) maintain() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cut := time.Now().AddDate(0, 0, -h.cfg.ForgetDays)
+	for id, ag := range h.agents {
+		if !ag.Used && ag.Note == "" && h.live[id] == nil && ag.LastSeen.Before(cut) {
+			delete(h.agents, id)
+			delete(h.byKey, ag.Key)
+			h.dirty = true
+		}
+	}
+	if h.dirty {
+		if err := h.saveLocked(); err != nil {
+			log.Printf("desk registry save: %v", err)
+		}
+	}
+}
+
+// ---- download ----
+
+func (h *deskHub) binary() ([]byte, string, error) {
+	h.binMu.Lock()
+	defer h.binMu.Unlock()
+	st, err := os.Stat(h.cfg.Binary)
+	if err != nil {
+		return nil, "", err
+	}
+	if h.binCache != nil && st.ModTime().Equal(h.binMod) {
+		return h.binCache, h.binSum, nil
+	}
+	b, err := os.ReadFile(h.cfg.Binary)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(b) < 2 || string(b[:2]) != "MZ" {
+		return nil, "", errors.New("desk binary is not a Windows program")
+	}
+	trailer, _ := json.Marshal(map[string]any{"url": h.cfg.AgentURL, "name": h.cfg.Name,
+		"ro_keys": []string{h.roPub}, "rw_keys": []string{h.rwPub}, "tls_pin": h.cfg.TLSPin})
+	out := make([]byte, 0, len(b)+len(trailer)+12)
+	out = append(out, b...)
+	out = append(out, trailer...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(trailer)))
+	out = append(out, "MCPDESK1"...)
+	sum := sha256.Sum256(out)
+	h.binCache, h.binMod, h.binSum = out, st.ModTime(), hex.EncodeToString(sum[:])
+	return out, h.binSum, nil
+}
+
+func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
+	ip := ipKey(clientIP(r))
+	h.mu.Lock()
+	ok := rateOK(h.dlTimes, ip, 20, time.Hour)
+	h.mu.Unlock()
+	if !ok {
+		http.Error(w, "too many downloads, try later", http.StatusTooManyRequests)
+		return
+	}
+	b, _, err := h.binary()
+	if err != nil {
+		log.Printf("desk download: %v", err)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
+	w.Header().Set("Content-Disposition", `attachment; filename="mcpdesk.exe"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	_, _ = w.Write(b)
+}
+
+const deskPage = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Удалённая помощь · {{name}}</title><style>
+body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0d1117;color:#e6edf3;display:flex;min-height:100vh;align-items:center;justify-content:center}
+main{max-width:560px;padding:32px;margin:16px;background:#161b22;border:1px solid #30363d;border-radius:14px}
+h1{margin:0 0 4px;font-size:26px}.sub{color:#8b949e;margin:0 0 24px}
+a.btn{display:inline-block;background:#238636;color:#fff;text-decoration:none;font-weight:600;padding:14px 26px;border-radius:10px;font-size:18px}
+a.btn:hover{background:#2ea043}ol{padding-left:22px;margin:24px 0}li{margin:8px 0}.small{color:#8b949e;font-size:13px;word-break:break-all}
+b{color:#56d4dd}</style></head><body><main>
+<h1>◆ Удалённая помощь</h1><p class="sub">сервер {{name}}</p>
+<a class="btn" href="/dl/mcpdesk.exe">Скачать программу для Windows</a>
+<ol><li>Скачайте и запустите <b>mcpdesk.exe</b>. Windows спросит разрешение на права администратора — лучше разрешить, но можно и отказаться.</li>
+<li>В окне программы появится <b>ID из 5 цифр</b> — назовите его оператору (кнопка «Копировать ID» скопирует его).</li>
+<li>Пока окно открыто, оператор может помочь. Все его действия видны в окне; <b>P</b> — пауза, закрыть окно — отключить доступ.</li></ol>
+<p class="small">Если Windows предупредит о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».<br>SHA-256: {{sum}}</p>
+</main></body></html>`
+
+func (h *deskHub) handlePage(w http.ResponseWriter, r *http.Request) {
+	_, sum, err := h.binary()
+	if err != nil {
+		sum = "недоступно"
+	}
+	page := strings.NewReplacer("{{name}}", htmlEsc(h.cfg.Name), "{{sum}}", sum).Replace(deskPage)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	io.WriteString(w, page)
+}
+
+func htmlEsc(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;").Replace(s)
+}
+
+// ---- ssh integration ----
+
+var deskHostRe = regexp.MustCompile(`^pc-?(\d{5})$`)
+
+// deskHost turns "pc-48213" into a host entry that ssh reaches through desk-pipe.
+func (a *App) deskHost(name string) (HostCfg, bool) {
+	if a.desk == nil {
+		return HostCfg{}, false
+	}
+	m := deskHostRe.FindStringSubmatch(name)
+	if m == nil {
+		return HostCfg{}, false
+	}
+	id, _ := strconv.Atoi(m[1])
+	a.desk.mu.Lock()
+	ag := a.desk.agents[id]
+	a.desk.mu.Unlock()
+	if ag == nil {
+		return HostCfg{}, false
+	}
+	return HostCfg{Addr: fmt.Sprintf("pc-%05d", id), Port: 22, Desc: "mcpdesk " + ag.Host, OS: "windows", SCPLegacy: true,
+		ROUser: "mcp", ROKey: a.cfg.Desk.ROKey, RWUser: "mcp", RWKey: a.cfg.Desk.RWKey, deskID: id}, true
+}
+
+func (a *App) deskSSHOpts(h HostCfg) []string {
+	exe, _ := os.Executable()
+	return []string{"-o", "UserKnownHostsFile=" + a.cfg.Desk.KnownHosts, "-o", "CheckHostIP=no",
+		"-o", fmt.Sprintf("ProxyCommand=%s desk-pipe %s %05d", filepath.ToSlash(exe), filepath.ToSlash(a.cfg.Desk.Socket), h.deskID)}
+}
+
+func (a *App) deskList() string {
+	if a.desk == nil {
+		return ""
+	}
+	h := a.desk
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := make([]int, 0, len(h.agents))
+	for id := range h.agents {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		li, lj := h.live[ids[i]] != nil, h.live[ids[j]] != nil
+		if li != lj {
+			return li
+		}
+		return h.agents[ids[i]].LastSeen.After(h.agents[ids[j]].LastSeen)
+	})
+	var sb strings.Builder
+	online := 0
+	for _, id := range ids {
+		ag := h.agents[id]
+		lv := h.live[id]
+		state := "offline " + time.Since(ag.LastSeen).Round(time.Minute).String()
+		rights := "user"
+		if ag.Elevated {
+			rights = "admin"
+		}
+		extra := ""
+		if lv != nil {
+			online++
+			lv.mu.Lock()
+			state = "online " + time.Since(lv.since).Round(time.Second).String()
+			if lv.paused {
+				state += " PAUSED"
+			}
+			if lv.sessions > 0 {
+				state += fmt.Sprintf(" sessions=%d", lv.sessions)
+			}
+			lv.mu.Unlock()
+		}
+		if ag.Note != "" {
+			extra = " note=" + strconv.Quote(ag.Note)
+		}
+		fmt.Fprintf(&sb, "pc-%05d\t%s\t%s\t%s\tuser=%s\t%s\t%s\tv%s\tip=%s%s\n", id, state, ag.Mode, rights, ag.User, ag.Host, ag.OS, ag.Ver, ag.IP, extra)
+	}
+	if len(ids) == 0 {
+		return "no PCs yet: users download the agent from " + a.cfg.Desk.AgentURL + "/\n"
+	}
+	return fmt.Sprintf("%d PCs, %d online (agents: %s/)\n", len(ids), online, a.cfg.Desk.AgentURL) + sb.String()
+}
+
+func (a *App) deskForget(id int) (string, error) {
+	h := a.desk
+	h.mu.Lock()
+	ag := h.agents[id]
+	if ag == nil {
+		h.mu.Unlock()
+		return "", fmt.Errorf("pc-%05d is not registered", id)
+	}
+	delete(h.agents, id)
+	delete(h.byKey, ag.Key)
+	lv := h.live[id]
+	err := h.saveLocked()
+	h.mu.Unlock()
+	if lv != nil {
+		select {
+		case lv.out <- map[string]string{"t": "bye", "msg": "forgotten"}:
+		default:
+		}
+		go func() { time.Sleep(2 * time.Second); lv.conn.Close() }()
+	}
+	return fmt.Sprintf("pc-%05d forgotten; if the program is started again it registers anew", id), err
+}
+
+func (a *App) deskNote(id int, note string) (string, error) {
+	h := a.desk
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ag := h.agents[id]
+	if ag == nil {
+		return "", fmt.Errorf("pc-%05d is not registered", id)
+	}
+	ag.Note = clip(strings.TrimSpace(note), 200)
+	return fmt.Sprintf("note of pc-%05d set", id), h.saveLocked()
+}
+
+func (a *App) deskTell(id int, text string) {
+	h := a.desk
+	h.mu.Lock()
+	lv := h.live[id]
+	h.mu.Unlock()
+	if lv != nil {
+		select {
+		case lv.out <- map[string]string{"t": "note", "note": clip(text, 300)}:
+		default:
+		}
+	}
+}

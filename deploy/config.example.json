@@ -26,6 +26,11 @@
     "https://claude.ai/api/mcp/auth_callback"
   ],
   "allow_loopback": false,
+  "desk": {
+    "binary": "/usr/local/share/mcpgw/mcpwin-windows-amd64.exe",
+    "ro_key": "/etc/mcpgw/keys/desk_ro",
+    "rw_key": "/etc/mcpgw/keys/desk_rw"
+  },
   "hosts": {
     "example": {
       "addr": "192.0.2.10",

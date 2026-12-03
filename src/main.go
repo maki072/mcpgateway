@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.2.4"
+const version = "0.3.0"
 
 // HostCfg describes one SSH target. RO credentials are used for mode=read,
 // RW credentials only for mode=write (and uploads).
@@ -38,6 +38,8 @@ type HostCfg struct {
 	Group     string `json:"group"`      // optional host group for hosts:"@group" calls
 	LogNode   string `json:"log_node"`   // default kb node for write-mode log entries (used when the call has no log_node)
 	OS        string `json:"os"`         // "windows": the host runs the mcpwin agent, which gets allow_disruptive and the reason with the call
+
+	deskID int // mcpdesk agent (hosts "pc-<id>", not in the config)
 }
 
 type Config struct {
@@ -73,6 +75,8 @@ type Config struct {
 	TurnstileSecretFile string   `json:"turnstile_secret_file"`
 	TurnstileHostnames  []string `json:"turnstile_hostnames"` // default: host of public_url
 	TurnstileVerifyURL  string   `json:"turnstile_verify_url"`
+
+	Desk *DeskCfg `json:"desk"` // remote help for Windows PCs (mcpdesk agents dial in)
 }
 
 func (c *Config) trustedSkipTOTP() bool   { return c.TrustedSkipTOTP == nil || *c.TrustedSkipTOTP }
@@ -122,6 +126,9 @@ func loadConfig(path string) (*Config, error) {
 		if f == "" {
 			return nil, errors.New("config: kb_dir, tmp_dir, state_file, auth_file, audit_log, known_hosts are required")
 		}
+	}
+	if err := c.deskDefaults(); err != nil {
+		return nil, err
 	}
 	for name, h := range c.Hosts {
 		if h.Addr == "" || h.ROUser == "" || h.ROKey == "" {
@@ -219,9 +226,13 @@ type App struct {
 	sess        *uiSessions
 	bmu         sync.Mutex
 	berr        string
+	desk        *deskHub
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "desk-pipe" {
+		os.Exit(runDeskPipe(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "setup" {
 		os.Exit(runSetup(os.Args[2:]))
 	}
@@ -286,6 +297,14 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if cfg.Desk != nil {
+		if app.desk, err = newDeskHub(app); err != nil {
+			log.Fatalf("desk: %v", err)
+		}
+		if err := app.desk.serveSocket(ctx); err != nil {
+			log.Fatalf("desk socket: %v", err)
+		}
+	}
 	go app.maintenance(ctx)
 
 	srv := &http.Server{
@@ -312,7 +331,11 @@ func main() {
 	if lerr != nil {
 		log.Fatal(lerr)
 	}
-	ln = newLimitListener(ln, 20, 200)
+	if cfg.Desk != nil { // agents keep a connection open; offices put many PCs behind one address
+		ln = newLimitListener(ln, 64, 200+2*cfg.Desk.MaxOnline)
+	} else {
+		ln = newLimitListener(ln, 20, 200)
+	}
 	if cfg.DevInsecure && os.Getenv("MCPGW_DEV") == "1" {
 		log.Print("WARNING: dev mode, plain HTTP")
 		err = srv.Serve(ln)
@@ -333,6 +356,9 @@ func (a *App) maintenance(ctx context.Context) {
 		a.ipl.gc()
 		a.fsys.cleanTmp(time.Duration(a.cfg.TmpMaxAgeDays) * 24 * time.Hour)
 		a.fsys.kb.pruneTrash()
+		if a.desk != nil {
+			a.desk.maintain()
+		}
 		if backupDue(a.cfg.BackupDir, 24*time.Hour) {
 			if _, err := a.runBackup("scheduled"); err != nil {
 				log.Printf("scheduled backup failed: %v", err)

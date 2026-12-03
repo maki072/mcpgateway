@@ -516,7 +516,7 @@ func classifyRW(src string, a *Analysis, self []string) Verdict {
 		}
 		if serviceCmds[name] {
 			for _, x := range w {
-				if strings.Contains(x, svcName) {
+				if strings.Contains(x, svcName) || strings.Contains(x, deskSvcName) {
 					v.raise(lvForbidden, "the agent's own service cannot be changed through the agent")
 				}
 			}
@@ -533,6 +533,9 @@ func classifyRW(src string, a *Analysis, self []string) Verdict {
 			opaque = true
 		}
 		if registryCmds[name] {
+			if p, ok := pick(named, pos, 0, "path", "literalpath"); ok && p.T == "str" && regKey(p.V) != "" {
+				v.Targets = append(v.Targets, Target{Path: p.V, Op: "registry", Literal: true})
+			}
 			if p, ok := pick(named, pos, 0, "path", "literalpath"); ok && isMachineRegistry(p.V) {
 				v.raise(lvDisruptive, "%s on the machine registry (%s)", c.Resolved, p.V)
 				continue
@@ -706,4 +709,26 @@ func classifyApp(v *Verdict, c Cmd, name string, w []string) {
 
 func levelName(l int) string {
 	return [...]string{"ok", "disruptive", "forbidden"}[l]
+}
+
+// regKey turns a PowerShell registry path (HKLM:\X, HKCU:\X, Registry::HKEY_...\X) into a reg.exe key name, or "".
+func regKey(p string) string {
+	p = strings.Trim(strings.TrimSpace(p), `"'`)
+	l := strings.ToLower(p)
+	for _, pre := range []string{"microsoft.powershell.core\registry::", "registry::"} {
+		if strings.HasPrefix(l, pre) {
+			p, l = p[len(pre):], l[len(pre):]
+		}
+	}
+	roots := []struct{ in, out string }{{"hklm:", "HKLM"}, {"hkcu:", "HKCU"}, {"hkey_local_machine", "HKLM"}, {"hkey_current_user", "HKCU"}}
+	for _, r := range roots {
+		if strings.HasPrefix(l, r.in) {
+			rest := strings.Trim(p[len(r.in):], `\/`)
+			if rest == "" || strings.ContainsAny(rest, "*?[") {
+				return ""
+			}
+			return r.out + `\` + strings.ReplaceAll(rest, "/", `\`)
+		}
+	}
+	return ""
 }

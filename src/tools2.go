@@ -16,7 +16,7 @@ const instructions = "Home + hog.cx infrastructure gateway with a knowledge base
 	"(fs op=read root=kb). Long notes: fs op=toc, then op=read with section. Cards list related nodes in 'related:'. " +
 	"Rules: policies/safety.md. ssh/net: mode=read to inspect; mode=write needs reason + backup_note after a backup. " +
 	"Keep outputs small: ssh exec supports grep/head/tail/max_bytes, and in mode=read a trailing '| grep|head|tail|wc -l|sort|uniq' runs on the gateway. " +
-	"Several hosts: hosts[] in one call. Many writes: ssh op=window once, then window=<id>. Big files: fs op=upload_url. Several commands: commands[] in one call; long runs: background=true then op=job. After a change: kb op=log on the node (or log_node in the write call)."
+	"Several hosts: hosts[] in one call. Many writes: ssh op=window once, then window=<id>. Big files: fs op=upload_url. Several commands: commands[] in one call; long runs: background=true then op=job. After a change: kb op=log on the node (or log_node in the write call). Windows PCs of users (mcpdesk): rd op=list, then ssh host=pc-<id>; rd screenshot/input/ask for the screen."
 
 type opRoute struct {
 	legacy string
@@ -295,5 +295,5 @@ func combinedTools() []tool {
 			return s, map[string]any{"lines": x.Lines, "filter_host": x.Host, "filter_tool": x.Tool, "errors_only": x.Errors, "since": x.Since}, true, err
 		})
 	stT.ReadOnly = true
-	return []tool{kbT, fsT, sshT, netT, stT}
+	return []tool{kbT, fsT, sshT, netT, stT, rdTool()}
 }

@@ -1,0 +1,583 @@
+package main
+
+// mcpdesk: the same agent, reached through an outgoing link to the gateway instead of a listening port.
+// The agent dials the gateway (WebSocket over TLS, system proxy honoured), proves its identity with its
+// SSH host key and waits. When the gateway needs a session it asks for one; the agent opens a second
+// WebSocket and serves SSH over it with the usual mcpwin checks. Nothing on this PC listens on the network.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+type deskLink int
+
+const (
+	linkConnecting deskLink = iota
+	linkOnline
+	linkOffline
+	linkReplaced  // another copy (or the service) took over this identity
+	linkForgotten // the operator removed this PC
+	linkStopped
+)
+
+type logLine struct {
+	T    time.Time
+	Kind string // "read" "write" "deny" "info" "warn" "msg"
+	Text string
+}
+
+type DeskState struct {
+	ID       int
+	Link     deskLink
+	LinkErr  string // friendly reason when offline
+	Since    time.Time
+	NextTry  time.Time
+	Fails    int
+	Sessions int
+	LastOp   time.Time
+	Elevated bool
+	Paused   bool
+	Proxy    string
+	Service  bool // running as the Windows service
+	Diag     *DiagReport
+	DiagBusy bool
+	Awake    string
+	Restore  string // restore point note of this run
+	Handover bool   // an elevated/updated copy is starting and will take over
+}
+
+type Desk struct {
+	conf    *DeskConf
+	srv     *Server
+	service bool
+	dataDir string
+	exe     string
+	key     ssh.Signer
+
+	mu      sync.Mutex
+	st      DeskState
+	logs    []logLine
+	streams map[net.Conn]struct{}
+	notify  chan struct{}
+	poke    chan struct{} // reconnect now
+	ctrlOut chan any
+	lastAct atomic.Int64
+
+	rpOnce sync.Once
+	rpNote string
+}
+
+func newDesk(conf *DeskConf, service bool, dataDir, exe string) (*Desk, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	key, err := loadHostKey(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("identity key: %w", err)
+	}
+	cfg := &Config{DataDir: dataDir, ROKeys: conf.ROKeys, RWKeys: conf.RWKeys, MaxSessions: 6}
+	if err := cfg.finish(false); err != nil {
+		return nil, err
+	}
+	srv, err := newServer(cfg)
+	if err != nil {
+		return nil, err
+	}
+	d := &Desk{conf: conf, srv: srv, service: service, dataDir: dataDir, exe: exe, key: key,
+		streams: map[net.Conn]struct{}{}, notify: make(chan struct{}, 1), poke: make(chan struct{}, 1)}
+	srv.desk = d
+	if service {
+		srv.protected = append(srv.protected, filepath.Dir(exe))
+	} else {
+		up := os.Getenv("USERPROFILE")
+		for _, sub := range []string{"", "Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "OneDrive"} {
+			if up != "" {
+				srv.protected = append(srv.protected, filepath.Join(up, sub))
+			}
+		}
+	}
+	srv.audit.hook = d.auditHook
+	d.st.ID, _ = strconv.Atoi(readSmall(filepath.Join(dataDir, "id.txt")))
+	d.st.Elevated = isElevated()
+	d.st.Service = service
+	d.st.Link = linkConnecting
+	return d, nil
+}
+
+// ---- state for the console ----
+
+func (d *Desk) changed() {
+	select {
+	case d.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Desk) snapshot() (DeskState, []logLine) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l := make([]logLine, len(d.logs))
+	copy(l, d.logs)
+	return d.st, l
+}
+
+func (d *Desk) update(f func(*DeskState)) {
+	d.mu.Lock()
+	f(&d.st)
+	d.mu.Unlock()
+	d.changed()
+	d.sendState()
+}
+
+func (d *Desk) addLog(kind, text string) {
+	d.mu.Lock()
+	d.logs = append(d.logs, logLine{T: time.Now(), Kind: kind, Text: text})
+	if len(d.logs) > 200 {
+		d.logs = d.logs[len(d.logs)-200:]
+	}
+	d.mu.Unlock()
+	d.changed()
+}
+
+func (d *Desk) touch() { d.lastAct.Store(time.Now().Unix()) }
+
+func (d *Desk) idleFor() time.Duration {
+	t := d.lastAct.Load()
+	if t == 0 {
+		return time.Duration(1 << 62)
+	}
+	return time.Since(time.Unix(t, 0))
+}
+
+func (d *Desk) auditHook(m map[string]any) {
+	if m["ev"] != "exec" {
+		return
+	}
+	d.touch()
+	cmd, _ := m["cmd"].(string)
+	cmd = strings.Join(strings.Fields(cmd), " ")
+	kind := "read"
+	if m["role"] == "rw" {
+		kind = "write"
+	}
+	if why, ok := m["denied"].(string); ok {
+		d.addLog("deny", clip(cmd, 120)+" — отклонено: "+clip(why, 120))
+		return
+	}
+	d.mu.Lock()
+	d.st.LastOp = time.Now()
+	d.mu.Unlock()
+	d.addLog(kind, clip(cmd, 160))
+}
+
+func (d *Desk) connDelta(n int) {
+	wasIdle := d.idleFor() > 10*time.Minute
+	d.touch()
+	d.mu.Lock()
+	d.st.Sessions += n
+	d.mu.Unlock()
+	if n > 0 && wasIdle { // every command is a short session: announce only the start of a stretch of work
+		d.addLog("info", "оператор начал работу")
+	}
+	d.changed()
+	d.sendState()
+}
+
+// ---- control link ----
+
+type ctrlMsg struct {
+	T     string `json:"t"`
+	Nonce string `json:"nonce,omitempty"`
+	ID    int    `json:"id,omitempty"`
+	Tok   string `json:"tok,omitempty"`
+	Msg   string `json:"msg,omitempty"`
+	Note  string `json:"note,omitempty"`
+}
+
+type helloMsg struct {
+	T        string `json:"t"`
+	Key      string `json:"key"`
+	Sig      string `json:"sig"`
+	WantID   int    `json:"want_id"`
+	Host     string `json:"host"`
+	User     string `json:"user"`
+	OS       string `json:"os"`
+	Ver      string `json:"ver"`
+	Mode     string `json:"mode"`
+	Elevated bool   `json:"elevated"`
+	Paused   bool   `json:"paused"`
+	Sessions int    `json:"sessions"`
+	Takeover bool   `json:"takeover"`
+}
+
+type stateMsg struct {
+	T        string `json:"t"`
+	Elevated bool   `json:"elevated"`
+	Paused   bool   `json:"paused"`
+	Sessions int    `json:"sessions"`
+	User     string `json:"user,omitempty"`
+}
+
+func (d *Desk) sendState() {
+	d.mu.Lock()
+	m := stateMsg{T: "state", Elevated: d.st.Elevated, Paused: d.st.Paused, Sessions: d.st.Sessions, User: consoleUser(d.service)}
+	ch := d.ctrlOut
+	d.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- m:
+		default:
+		}
+	}
+}
+
+var (
+	errReplaced  = errors.New("replaced")
+	errForgotten = errors.New("forgotten")
+)
+
+// run keeps the link up until ctx ends.
+func (d *Desk) run(ctx context.Context, takeover bool) {
+	backoff := 2 * time.Second
+	for ctx.Err() == nil {
+		d.update(func(s *DeskState) { s.Link = linkConnecting; s.NextTry = time.Time{} })
+		started := time.Now()
+		err := d.connectOnce(ctx, takeover)
+		takeover = false
+		if ctx.Err() != nil {
+			break
+		}
+		if errors.Is(err, errReplaced) || errors.Is(err, errForgotten) {
+			l := linkReplaced
+			if errors.Is(err, errForgotten) {
+				l = linkForgotten
+			}
+			d.mu.Lock()
+			handover := d.st.Handover
+			d.mu.Unlock()
+			if handover && l == linkReplaced {
+				d.addLog("info", "работу продолжает новая копия программы")
+				d.update(func(s *DeskState) { s.Link = linkStopped })
+				return
+			}
+			d.update(func(s *DeskState) { s.Link = l; s.LinkErr = "" })
+			select { // wait for the user to press "reconnect"
+			case <-ctx.Done():
+				return
+			case <-d.poke:
+				takeover = true
+				continue
+			}
+		}
+		if time.Since(started) > time.Minute {
+			backoff = 2 * time.Second
+		}
+		next := time.Now().Add(backoff)
+		d.update(func(s *DeskState) {
+			s.Link = linkOffline
+			s.LinkErr = friendlyLinkErr(err)
+			s.NextTry = next
+			s.Fails++
+		})
+		d.mu.Lock()
+		fails, diag, busy := d.st.Fails, d.st.Diag, d.st.DiagBusy
+		d.mu.Unlock()
+		if fails >= 2 && !busy && (diag == nil || time.Since(diag.At) > 3*time.Minute) {
+			go d.runDiag(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.poke:
+			resetProxyCache()
+		case <-time.After(backoff):
+		}
+		if backoff < time.Minute {
+			backoff *= 2
+		}
+	}
+}
+
+func friendlyLinkErr(err error) string {
+	if err == nil {
+		return "соединение прервано"
+	}
+	s := err.Error()
+	switch {
+	case errors.Is(err, errTLSClock):
+		return "неправильные дата или время на компьютере"
+	case errors.Is(err, errTLSIntercept):
+		return "защищённое соединение подменяется (антивирус или прокси с проверкой HTTPS)"
+	case strings.Contains(s, "proxy") && strings.Contains(s, "407"):
+		return "прокси-сервер требует пароль"
+	case strings.HasPrefix(s, "proxy "):
+		return "прокси-сервер не пропускает соединение"
+	case strings.Contains(s, "no such host"):
+		return "не удаётся найти адрес сервера (DNS)"
+	case strings.Contains(s, "i/o timeout") || strings.Contains(s, "deadline exceeded"):
+		return "сервер не отвечает"
+	case strings.Contains(s, "refused"):
+		return "сервер отклонил соединение"
+	case strings.Contains(s, "network is unreachable") || strings.Contains(s, "unreachable"):
+		return "нет связи с сетью"
+	case strings.Contains(s, "server answered"):
+		return "сервер не принял подключение: " + clip(strings.TrimPrefix(s, "server answered "), 80)
+	case strings.HasPrefix(s, "gateway: "):
+		return strings.TrimPrefix(s, "gateway: ")
+	}
+	return "нет соединения с сервером"
+}
+
+func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d.update(func(s *DeskState) { s.Proxy = systemProxy(d.conf.URL).String() })
+	ws, err := d.conf.dialGateway(ctx, "/agent/link", nil)
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+	go func() { <-ctx.Done(); ws.Close() }()
+	dec := json.NewDecoder(ws)
+	enc := json.NewEncoder(ws)
+	_ = ws.SetReadDeadline(time.Now().Add(20 * time.Second))
+	var ch ctrlMsg
+	if err := dec.Decode(&ch); err != nil {
+		return err
+	}
+	if ch.T == "error" {
+		return errors.New("gateway: " + ch.Msg)
+	}
+	if ch.T != "challenge" || ch.Nonce == "" {
+		return errors.New("gateway: неожиданный ответ сервера")
+	}
+	sig, err := d.key.Sign(rand.Reader, []byte("mcpdesk-link\x00"+ch.Nonce))
+	if err != nil {
+		return err
+	}
+	host, _ := os.Hostname()
+	d.mu.Lock()
+	want := d.st.ID
+	paused, sessions := d.st.Paused, d.st.Sessions
+	d.mu.Unlock()
+	if want == 0 {
+		want = candidateID()
+	}
+	mode := "attended"
+	if d.service {
+		mode = "service"
+	}
+	hello := helloMsg{T: "hello", Key: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(d.key.PublicKey()))),
+		Sig: base64.StdEncoding.EncodeToString(ssh.Marshal(sig)), WantID: want, Host: host, User: consoleUser(d.service),
+		OS: osVersion(), Ver: version, Mode: mode, Elevated: isElevated(), Paused: paused, Sessions: sessions, Takeover: takeover}
+	if err := enc.Encode(hello); err != nil {
+		return err
+	}
+	var wel ctrlMsg
+	if err := dec.Decode(&wel); err != nil {
+		return err
+	}
+	switch wel.T {
+	case "welcome":
+	case "error":
+		return errors.New("gateway: " + wel.Msg)
+	case "bye":
+		if wel.Msg == "forgotten" {
+			return errForgotten
+		}
+		return errReplaced
+	default:
+		return errors.New("gateway: неожиданный ответ сервера")
+	}
+	if wel.ID != d.st.ID {
+		_ = os.WriteFile(filepath.Join(d.dataDir, "id.txt"), []byte(strconv.Itoa(wel.ID)), 0o600)
+	}
+	out := make(chan any, 16)
+	d.mu.Lock()
+	d.ctrlOut = out
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.ctrlOut = nil
+		d.mu.Unlock()
+	}()
+	d.update(func(s *DeskState) {
+		s.ID, s.Link, s.LinkErr, s.Since, s.Fails = wel.ID, linkOnline, "", time.Now(), 0
+	})
+	d.addLog("info", "подключено к серверу "+d.conf.Name)
+	if d.service {
+		d.writeServiceStatus()
+	}
+	werr := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case m := <-out:
+				_ = ws.SetWriteDeadline(time.Now().Add(20 * time.Second))
+				if err := enc.Encode(m); err != nil {
+					werr <- err
+					return
+				}
+			}
+		}
+	}()
+	rerr := make(chan error, 1)
+	msgs := make(chan ctrlMsg)
+	go func() {
+		for {
+			_ = ws.SetReadDeadline(time.Now().Add(100 * time.Second)) // the gateway pings every 30 s
+			var m ctrlMsg
+			if err := dec.Decode(&m); err != nil {
+				rerr <- err
+				return
+			}
+			select {
+			case msgs <- m:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-werr:
+			return err
+		case err := <-rerr:
+			return err
+		case m := <-msgs:
+			switch m.T {
+			case "ping":
+				select {
+				case out <- ctrlMsg{T: "pong"}:
+				default:
+				}
+			case "open":
+				go d.openStream(ctx, m.Tok)
+			case "bye":
+				if m.Msg == "forgotten" {
+					d.addLog("warn", "оператор удалил этот компьютер из списка")
+					return errForgotten
+				}
+				d.addLog("warn", "подключение перешло к другой копии программы")
+				return errReplaced
+			case "note":
+				d.addLog("msg", m.Note)
+			}
+		}
+	}
+}
+
+func (d *Desk) openStream(ctx context.Context, tok string) {
+	d.mu.Lock()
+	paused := d.st.Paused
+	d.mu.Unlock()
+	if paused || tok == "" || len(tok) > 128 {
+		return
+	}
+	ws, err := d.conf.dialGateway(ctx, "/agent/stream", map[string]string{"X-Desk-Token": tok})
+	if err != nil {
+		d.addLog("warn", "не удалось открыть сеанс: "+friendlyLinkErr(err))
+		return
+	}
+	d.mu.Lock()
+	if d.st.Paused {
+		d.mu.Unlock()
+		ws.Close()
+		return
+	}
+	d.streams[ws] = struct{}{}
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.streams, ws)
+		d.mu.Unlock()
+	}()
+	d.srv.handleConn(ctx, ws, "gateway")
+}
+
+func (d *Desk) setPaused(p bool) {
+	d.mu.Lock()
+	d.st.Paused = p
+	var cl []net.Conn
+	if p {
+		for c := range d.streams {
+			cl = append(cl, c)
+		}
+	}
+	d.mu.Unlock()
+	for _, c := range cl {
+		c.Close()
+	}
+	if p {
+		d.addLog("warn", "доступ приостановлен")
+	} else {
+		d.addLog("info", "доступ возобновлён")
+	}
+	d.changed()
+	d.sendState()
+}
+
+func (d *Desk) reconnect() {
+	select {
+	case d.poke <- struct{}{}:
+	default:
+	}
+}
+
+// restorePointOnce: before the first disruptive change of this run, try to create a system restore point.
+func (d *Desk) restorePointOnce(ctx context.Context) string {
+	d.rpOnce.Do(func() {
+		if !isElevated() {
+			d.rpNote = "restore point not created: the agent has no administrator rights (mcpwin elevate)"
+			return
+		}
+		d.addLog("info", "создаём точку восстановления системы…")
+		d.rpNote = d.createRestorePoint(ctx, "mcpdesk: before changes by "+d.conf.Name)
+		d.update(func(s *DeskState) { s.Restore = d.rpNote })
+	})
+	return d.rpNote
+}
+
+func (d *Desk) createRestorePoint(ctx context.Context, desc string) string {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	var out, errb strings.Builder
+	script := `$ErrorActionPreference='Stop'
+try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue } catch {}
+$before = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+Checkpoint-Computer -Description '` + strings.ReplaceAll(clip(desc, 200), "'", "''") + `' -RestorePointType MODIFY_SETTINGS -WarningVariable w 3>$null
+$after = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+if ($after -gt $before) { 'created' } elseif ($w) { 'skipped: ' + ($w -join ' ') } else { 'skipped' }`
+	code, err := d.srv.runPS(ctx, script, false, &out, &errb)
+	res := strings.TrimSpace(out.String())
+	switch {
+	case err != nil:
+		return "restore point not created: " + err.Error()
+	case code != 0:
+		return "restore point not created: " + clip(strings.TrimSpace(errb.String()), 200)
+	case res == "created":
+		d.addLog("info", "точка восстановления создана")
+		return "restore point created before the first disruptive change"
+	default: // Windows makes at most one per 24 h unless the frequency limit is changed
+		return "restore point not created (" + clip(res, 200) + "); Windows allows one per 24 h by default"
+	}
+}

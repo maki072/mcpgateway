@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,9 @@ func (l *limitedBuf) String() string {
 func (a *App) host(name string) (HostCfg, error) {
 	h, ok := a.cfg.Hosts[name]
 	if !ok {
+		if dh, ok := a.deskHost(name); ok {
+			return dh, nil
+		}
 		names := make([]string, 0, len(a.cfg.Hosts))
 		for n := range a.cfg.Hosts {
 			names = append(names, n)
@@ -84,11 +88,17 @@ func (a *App) creds(h HostCfg, write bool) (user, key string, err error) {
 }
 
 func (a *App) sshOpts(h HostCfg, key string) []string {
-	return []string{
+	kh := a.cfg.KnownHosts
+	var extra []string
+	if h.deskID != 0 {
+		kh = a.cfg.Desk.KnownHosts
+		extra = a.deskSSHOpts(h)
+	}
+	return append([]string{
 		"-F", "/dev/null",
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
-		"-o", "UserKnownHostsFile=" + a.cfg.KnownHosts,
+		"-o", "UserKnownHostsFile=" + kh,
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "IdentitiesOnly=yes",
 		"-o", "IdentityAgent=none",
@@ -96,11 +106,15 @@ func (a *App) sshOpts(h HostCfg, key string) []string {
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
 		"-i", key,
-	}
+	}, extra...)
 }
 
 func cleanEnv() []string {
-	return []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8"}
+	env := []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8"}
+	if runtime.GOOS == "windows" { // development builds: Winsock needs SystemRoot
+		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
+	}
+	return env
 }
 
 func (a *App) hostLock(name string) *sync.Mutex {

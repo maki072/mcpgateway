@@ -13,6 +13,7 @@ The gateway gives the assistant five tools, a searchable knowledge base about yo
 
   Supports command batches, background jobs, and gateway-side `grep | head | tail | wc | sort | uniq` filtering to keep output small.
 - **Network (`net`)** – network-device commands (for example RouterOS `print`).
+- **Remote help (`rd`)** – an AnyDesk-style agent for Windows PCs: the user downloads one exe from the gateway page, gets a 5-digit ID, and the assistant reaches the PC through the gateway (commands, files, screenshots, mouse and keyboard). See [Remote help](#remote-help-for-windows-pcs-mcpdesk).
 - **Status (`status`)** – gateway state and a compact, filterable audit log.
 - **OAuth 2.1** (dynamic client registration, PKCE) for MCP clients, a web UI, and Cloudflare Turnstile on remote login.
 - **Safe output** – private keys, tokens and passwords are masked in command output and in the audit log; large outputs are trimmed to the start and the end.
@@ -38,8 +39,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.2.4:
-`02b13c4d06b9b1c5a789dfb934568e1e2df68ac0126c499399a576979e2ecaf4`
+Expected SHA-256 for v0.3.0:
+`63a0946945029df0b48ae2acf263b0bf2b8264a4c4722512a9fd8c197fe16803`
 
 ## Test
 
@@ -106,7 +107,54 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
 go vet ./... && go test ./...      # on Windows: the tests use the real PowerShell parser
 ```
 
+## Remote help for Windows PCs: `mcpdesk`
+
+The same `mcpwin` binary has a second role: a remote-help agent for desktop PCs, in the spirit of AnyDesk but reachable only by the gateway. A user opens the gateway's main page (no login), downloads `mcpdesk.exe` and runs it. The console window shows a 5-digit ID, whether the gateway link is up and whether the operator is working right now. The assistant then uses the `rd` tool (or `ssh` with host `pc-<id>`).
+
+**How it connects.** The agent listens on nothing. It dials out to the gateway over TLS (WebSocket at `/agent/link`), so it works behind NAT and through the system proxy (environment variables, the Internet Options manual list, PAC/WPAD, `netsh winhttp`, HTTP CONNECT with Basic auth). For every operator session the gateway asks the agent to open a stream (`/agent/stream`, one-time token), and OpenSSH on the gateway runs over it (`ProxyCommand mcpgw desk-pipe`). Inside the tunnel the agent is the `mcpwin` SSH server with the same rules as above: ro/rw gateway keys, the PowerShell policy, backups, job objects and an audit log.
+
+**Who can connect.** Only the gateway: the exe carries the gateway URL and the two public keys in a trailer that the gateway appends when it serves the download (optionally also TLS SPKI pins, `tls_pin`). The agent's identity is an ed25519 host key; the gateway checks a signed challenge and pins the key in `desk_known_hosts`. The ID is derived from the hardware (MachineGuid + SMBIOS UUID); the gateway assigns another one on a collision. Registrations and downloads are rate-limited per address, and `agent_cidrs` can restrict both.
+
+**Rights.** At start the agent asks for UAC; if the user declines, it works with the user's rights and can ask again later (button `A`, or `rd elevate`). The elevated copy takes the ID over from the old one.
+
+**Safety.**
+- Reboot, shutdown, killing processes the agent did not start, uninstalling software and other *disruptive* commands need `allow_disruptive=true` on the call (a decision of the operator, not of the person at the PC, who may be away). *Forbidden* commands never run.
+- Before the first disruptive change of a run the agent creates a System Restore point (when elevated). Registry keys named in a write command are exported first and restored with `mcpwin restore`.
+- The PC does not go to sleep while the agent window is open (the display stays on while the operator works). As a service it stays awake only during work plus 15 minutes.
+- Write calls through `rd` need a `reason`. The user sees the operator's activity in the window log and can pause the link (`P`) or quit (`Q`) at any time.
+
+**Console.** Colours, mouse support (click buttons, e.g. «Копировать ID» next to the ID; scroll the log) and hotkeys that work in any keyboard layout: `C` copy ID, `A` admin rights, `P` pause, `D` diagnostics, `R` reconnect, `S` service, `Q` quit.
+
+**Diagnostics.** When the agent cannot connect, it checks the network on its own and shows one plain sentence with a hint: no network, no address from DHCP, router down, no internet, DNS broken, only Russian sites reachable, proxy down, clock wrong, TLS interception by an antivirus, gateway blocked or down. `D` shows the full report (adapters, router ping, pings to 77.88.8.8 / 8.8.8.8 / 1.1.1.1, DNS and HTTPS to ya.ru, vk.com, google.com, cloudflare.com, proxy, and gateway DNS/TCP/TLS), also when connected.
+
+**Service.** Button `S` installs the agent as the `mcpdesk` Windows service (unattended access, survives reboots; the exe goes to `%ProgramFiles%\mcpdesk`, data to `%ProgramData%\mcpdesk`). Screenshots, input, clipboard and messages then run through a helper in the user's session. The same button removes it.
+
+**`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `screenshot` (returns the image), `input` (mouse and keyboard in screenshot coordinates), `clipboard`, `message`, `ask` (a yes/no question to the user), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
+
+### Gateway setup
+
+```
+ssh-keygen -t ed25519 -N "" -f /etc/mcpgw/keys/desk_ro
+ssh-keygen -t ed25519 -N "" -f /etc/mcpgw/keys/desk_rw
+```
+
+```json
+"desk": { "binary": "/usr/local/share/mcpgw/mcpwin-windows-amd64.exe",
+          "ro_key": "/etc/mcpgw/keys/desk_ro", "rw_key": "/etc/mcpgw/keys/desk_rw" }
+```
+
+Optional: `name` (shown to users, default the host of `public_url`), `agent_url` (default `public_url`), `agent_cidrs`, `tls_pin`, `max_agents` (2000), `max_online` (300), `forget_days` (30), and the paths `registry`, `known_hosts`, `socket` (default next to `state_file`). The page and `/dl/mcpdesk.exe` are on the gateway's main listener.
+
+End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2E=1 go test -run DeskE2E .`
+
+**Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
+
 ## Changelog
+
+### v0.3.0
+- Remote help for Windows PCs: `desk` config, agent page and download, `/agent/*` endpoints, `rd` tool, dynamic `pc-<id>` hosts for `ssh`.
+- `mcpwin` v0.2.0: `mcpdesk` mode (console UI, outbound link, proxy, diagnostics, keep-awake, restore points, registry backups, optional service, screenshots and input).
+- The gateway builds and runs its tests on Windows too.
 
 ### v0.2.4
 - `hosts.<alias>.os: "windows"`: for hosts that run `mcpwin`, write-mode `ssh` calls pass `allow_disruptive`, the reason and the backup note to the agent (`ssh -o SetEnv`).
