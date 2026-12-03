@@ -39,8 +39,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.3.2:
-`1425abca52fe922901ec01bb965889a96c9e556ae560cc40bdfeee4a1964f142`
+Expected SHA-256 for v0.3.3:
+`439d0b8f7f56ffd9869f24659f07cf7ecfcd6a6eb908b71bfa9f08ad2487262d`
 
 ## Test
 
@@ -127,7 +127,7 @@ The same `mcpwin` binary has a second role: a remote-help agent for desktop PCs,
 
 **Diagnostics.** When the agent cannot connect, it checks the network on its own and shows one plain sentence with a hint: no network, no address from DHCP, router down, no internet, DNS broken, only Russian sites reachable, proxy down, clock wrong, TLS interception by an antivirus, gateway blocked or down. `D` shows the full report (adapters, router ping, pings to 77.88.8.8 / 8.8.8.8 / 1.1.1.1, DNS and HTTPS to ya.ru, vk.com, google.com, cloudflare.com, proxy, and gateway DNS/TCP/TLS), also when connected.
 
-**Service.** Button `S` installs the agent as the `mcp016desk` Windows service (unattended access, survives reboots; the exe goes to `%ProgramFiles%\mcp016desk`, data to `%ProgramData%\mcpdesk`). Screenshots, input, clipboard and messages then run through a helper in the user's session. The window then shows the service's state (ID, link, operator, log) and its buttons (pause, diagnostics, reconnect) go to the service: it publishes its status in `%ProgramData%\mcpdesk\public` (users: read only) and reads requests from `public\cmd.txt`, the one file there users may write. The same button removes the service, and the window carries on by itself.
+**Service.** Button `S` installs the agent as the `mcp016desk` Windows service (unattended access, survives reboots; the exe goes to `%ProgramFiles%\mcp016desk`, data to `%ProgramData%\mcpdesk`). Screenshots, input, clipboard and messages then run through a helper in the user's session. The window then shows the service's state (ID, link, operator, log) and its buttons (pause, diagnostics, reconnect) go to the service: it publishes its status in `%ProgramData%\mcpdesk\public` (users: read only) and reads requests from `public\cmd.txt`, the one file there users may write. With the service installed, a shortcut «Удалённая помощь 016» on the shared desktop opens this window. The same button removes the service, and the window carries on by itself.
 
 **`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `screenshot` (returns the image), `input` (mouse and keyboard in screenshot coordinates), `clipboard`, `message`, `ask` (a yes/no question to the user), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
 
@@ -152,6 +152,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.3.3
+- `mcpwin` v0.2.3: installing the service puts a shortcut «Удалённая помощь 016» on the desktop shared by all users (it opens the window with the ID and state); removing the service removes it. A service installed by an older version adds it once at its next start.
 
 ### v0.3.2
 - Web UI, tab «Компьютеры»: every remote-help PC with its state (online since / last seen), public and local IPs, MAC, Windows, agent version, mode and rights, CPU, memory, model, board, video, disks, boot time; a name and a note per PC (also `rd op=name`, shown in `rd list`), and «Забыть». Hardware comes from agents 0.2.2+ on connect.

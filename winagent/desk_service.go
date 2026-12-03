@@ -250,6 +250,8 @@ func deskInstallService(exe, fromData string) error {
 	}
 	defer s.Close()
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}, {Type: mgr.ServiceRestart, Delay: 30 * time.Second}, {Type: mgr.ServiceRestart, Delay: time.Minute}}, 3600)
+	_ = os.Remove(filepath.Join(dd, "shortcut.done"))
+	shortcutOnce()
 	return s.Start()
 }
 
@@ -289,6 +291,10 @@ func deskUninstallService(self bool) error {
 		}
 	}
 	_ = os.Remove(filepath.Dir(exe))
+	if p := shortcutPath(); p != "" {
+		_ = os.Remove(p)
+	}
+	_ = os.Remove(filepath.Join(dd, "shortcut.done"))
 	return nil
 }
 
@@ -303,6 +309,7 @@ func (h *deskService) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- 
 		return true, 1
 	}
 	_ = ensurePublic()
+	go shortcutOnce()
 	cleanupOld(exe)
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := make(chan struct{})
@@ -457,5 +464,47 @@ func runHeadless(conf *DeskConf, dataDir, exe string, takeover bool) error {
 			fmt.Printf("%s %s %s\n", l.T.Format("15:04:05"), l.Kind, l.Text)
 		}
 		seen = len(logs)
+	}
+}
+
+const shortcutName = "Удалённая помощь 016.lnk"
+
+// shortcutPath: the desktop shared by all users (the service serves whoever sits at the PC).
+var desktopDir = func() string {
+	dir, _ := windows.KnownFolderPath(windows.FOLDERID_PublicDesktop, 0)
+	return dir
+}
+
+func shortcutPath() string {
+	if d := desktopDir(); d != "" {
+		return filepath.Join(d, shortcutName)
+	}
+	return ""
+}
+
+func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// makeShortcut puts a shortcut to the installed program on the shared desktop: it opens the window,
+// which shows the service's ID and state.
+func makeShortcut() error {
+	lnk, exe := shortcutPath(), deskServiceExe()
+	if lnk == "" {
+		return errors.New("no shared desktop folder")
+	}
+	script := "$s=(New-Object -ComObject WScript.Shell).CreateShortcut(" + psQuote(lnk) + ");" +
+		"$s.TargetPath=" + psQuote(exe) + ";$s.WorkingDirectory=" + psQuote(filepath.Dir(exe)) + ";" +
+		"$s.IconLocation=" + psQuote(exe+",0") + ";$s.Description=" + psQuote("Удалённая помощь: ваш ID и состояние подключения") + ";$s.Save()"
+	return run("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+}
+
+// shortcutOnce: a service installed by an older version adds the shortcut once; if the user
+// deletes it, it stays deleted.
+func shortcutOnce() {
+	mark := filepath.Join(serviceDataDir(), "shortcut.done")
+	if _, err := os.Stat(mark); err == nil {
+		return
+	}
+	if makeShortcut() == nil {
+		_ = os.WriteFile(mark, []byte(time.Now().Format(time.RFC3339)), 0o600)
 	}
 }

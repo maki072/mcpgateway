@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,5 +47,25 @@ func TestServicePublicDir(t *testing.T) {
 	}
 	if err := ensurePublic(); err != nil { // second call (service start) is a no-op
 		t.Fatal(err)
+	}
+}
+
+func TestShortcut(t *testing.T) {
+	dir := t.TempDir()
+	old := desktopDir
+	desktopDir = func() string { return dir }
+	defer func() { desktopDir = old }()
+	if !strings.HasSuffix(shortcutPath(), shortcutName) {
+		t.Fatal(shortcutPath())
+	}
+	if err := makeShortcut(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("powershell", "-NoProfile", "-Command", "(New-Object -ComObject WScript.Shell).CreateShortcut("+psQuote(shortcutPath())+").TargetPath").Output()
+	if err != nil || !strings.EqualFold(strings.TrimSpace(string(out)), deskServiceExe()) {
+		t.Fatalf("target = %q (%v), want %s", out, err, deskServiceExe())
+	}
+	if d := old(); !strings.HasSuffix(strings.ToLower(d), `desktop`) {
+		t.Fatalf("shared desktop = %q", d)
 	}
 }
