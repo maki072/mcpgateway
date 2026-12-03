@@ -395,8 +395,9 @@ const localT = (t) => (!t || t.startsWith("0001")) ? "" : new Date(t).toLocaleSt
 const gb = (b) => (b / 1073741824).toFixed(b < 10737418240 ? 1 : 0) + " ГБ";
 async function viewPCs(host) {
   const note = el("div"), box = el("div"), filter = el("input", { placeholder: "поиск: ID, название, имя, пользователь, IP", size: 32 });
-  let pcs = [], sel = null, timer = null;
-  host.append(note, el("div", { class: "card" }, el("div", { class: "row" }, el("b", { text: "Компьютеры удалённой помощи" }), filter,
+  let pcs = [], projects = [], sel = null, timer = null;
+  const pf = el("select", { onchange: () => draw() });
+  host.append(note, el("div", { class: "card" }, el("div", { class: "row" }, el("b", { text: "Компьютеры удалённой помощи" }), filter, pf,
     el("button", { onclick: () => load(), text: "Обновить" }), el("span", { class: "sp" }),
     el("a", { href: "/dl/mcp016desk.exe", text: "скачать программу" }))), box);
   filter.addEventListener("input", () => draw());
@@ -405,20 +406,25 @@ async function viewPCs(host) {
     try {
       const r = await api("GET", "pcs");
       if (!r.enabled) { clear(box).append(el("div", { class: "card mut", text: "Удалённая помощь на шлюзе не настроена (нет блока desk в config.json)." })); return; }
-      pcs = r.pcs; draw();
+      pcs = r.pcs; projects = r.projects || [];
+      const keep = pf.value;
+      clear(pf).append(el("option", { value: "", text: "все проекты" }), ...projects.map((p) => el("option", { value: p, text: p })), el("option", { value: "-", text: "без проекта" }));
+      pf.value = [...pf.options].some((o) => o.value === keep) ? keep : "";
+      draw();
     } catch (e) { flash(note, e.message, true); }
   }
   function draw() {
     const q = filter.value.trim().toLowerCase();
-    const list = pcs.filter((p) => !q || [String(p.id).padStart(5, "0"), p.name, p.host, p.user, p.ip, p.note, ...((p.hw || {}).ips || [])].join(" ").toLowerCase().includes(q));
+    const list = pcs.filter((p) => (!pf.value || (pf.value === "-" ? !p.project : p.project === pf.value)) && (!q || [String(p.id).padStart(5, "0"), p.name, p.project, p.host, p.user, p.ip, p.note, ...((p.hw || {}).ips || [])].join(" ").toLowerCase().includes(q)));
     const on = pcs.filter((p) => p.online).length;
-    const t = el("table", {}, el("tr", {}, ...["", "ID", "Компьютер", "Связь", "IP", "Система", "Железо", "Режим"].map((h) => el("th", { text: h }))));
+    const t = el("table", {}, el("tr", {}, ...["", "ID", "Компьютер", "Проект", "Связь", "IP", "Система", "Железо", "Режим"].map((h) => el("th", { text: h }))));
     for (const p of list) {
       const hw = p.hw || {};
       const tr = el("tr", { class: sel === p.id ? "sel" : "", onclick: () => { sel = sel === p.id ? null : p.id; draw(); } },
         el("td", { class: p.online ? "ok" : "mut", text: p.online ? "●" : "○" }),
         el("td", { class: "nw" }, el("b", { text: fmtID(p.id) })),
         el("td", {}, p.name ? el("b", { text: p.name }) : el("div", { text: p.host || "?" }), el("div", { class: "mut", text: [p.name ? p.host : "", p.user, p.note].filter(Boolean).join(" · ") })),
+        el("td", { class: p.project ? "" : "mut", text: p.project || "—" }),
         el("td", {}, p.online ? el("div", { class: "ok", text: p.sessions ? "оператор работает" : p.paused ? "на паузе" : "в сети" }) : el("div", { text: "был " + ago(p.last_seen) }),
           el("div", { class: "mut", text: p.online ? "с " + localT(p.since) : localT(p.last_seen) })),
         el("td", {}, el("div", { text: p.ip || "" }), el("div", { class: "mut", text: (hw.ips || []).join(", ") })),
@@ -428,10 +434,10 @@ async function viewPCs(host) {
         el("td", {}, el("div", { text: p.mode === "service" ? "служба" : "окно" }), el("div", { class: p.elevated ? "" : "mut", text: p.elevated ? "админ" : "пользователь" })));
       tr.style.cursor = "pointer";
       t.append(tr);
-      if (sel === p.id) t.append(el("tr", {}, el("td", { colspan: 8 }, details(p))));
+      if (sel === p.id) t.append(el("tr", {}, el("td", { colspan: 9 }, details(p))));
     }
     clear(box).append(el("div", { class: "card" },
-      el("div", { class: "mut", text: "Всего " + pcs.length + ", в сети " + on + (q ? ", найдено " + list.length : "") + ". Нажмите на строку, чтобы увидеть подробности." }),
+      el("div", { class: "mut", text: "Всего " + pcs.length + ", в сети " + on + ((q || pf.value) ? ", показано " + list.length : "") + ". Нажмите на строку, чтобы увидеть подробности." }),
       list.length ? t : el("div", { class: "mut", text: pcs.length ? "ничего не найдено" : "Пока ни один компьютер не подключался." })));
   }
   function details(p) {
@@ -439,6 +445,7 @@ async function viewPCs(host) {
     const rows = [
       ["ID", fmtID(p.id) + "   (хост для ssh: pc-" + String(p.id).padStart(5, "0") + ")"],
       ["Название", p.name || "не задано"],
+      ["Проект", p.project ? p.project + "   (журнал работ: projects/" + p.project + "/pcs/pc-" + String(p.id).padStart(5, "0") + ", группа @" + p.project + ")" : "не задан"],
       ["Имя компьютера", p.host], ["Пользователь", p.user],
       ["Состояние", p.online ? "в сети с " + localT(p.since) + (p.sessions ? ", сеансов оператора: " + p.sessions : "") + (p.paused ? ", доступ на паузе" : "") : "не в сети, последний раз " + localT(p.last_seen) + " (" + ago(p.last_seen) + ")"],
       ["Режим", (p.mode === "service" ? "служба Windows (постоянный доступ)" : "окно программы (пока открыто)") + ", " + (p.elevated ? "права администратора" : "права пользователя")],
@@ -460,17 +467,27 @@ async function viewPCs(host) {
     }
     const nm = el("input", { value: p.name || "", placeholder: "название, например «Бухгалтер Ольга»", size: 28, maxlength: 60 });
     const ni = el("input", { value: p.note || "", placeholder: "заметка: где стоит, что важно…", size: 34, maxlength: 200 });
+    const pj = el("select", {}, el("option", { value: "", text: "— без проекта —" }), ...projects.map((x) => el("option", { value: x, text: "проект " + x })), el("option", { value: "+", text: "новый проект…" }));
+    pj.value = p.project || "";
+    pj.addEventListener("change", () => {
+      if (pj.value !== "+") return;
+      const n = (prompt("Имя нового проекта (латиницей, например office-kzn). Раздел в базе знаний: projects/<имя>") || "").trim().toLowerCase();
+      if (!n) { pj.value = p.project || ""; return; }
+      if (![...pj.options].some((o) => o.value === n)) pj.insertBefore(el("option", { value: n, text: "проект " + n }), pj.lastChild);
+      pj.value = n;
+    });
     const saveLabels = async () => {
       try {
         if (nm.value.trim() !== (p.name || "")) await api("POST", "pcs", { op: "name", id: p.id, name: nm.value });
         if (ni.value.trim() !== (p.note || "")) await api("POST", "pcs", { op: "note", id: p.id, note: ni.value });
+        if (pj.value !== "+" && pj.value !== (p.project || "")) await api("POST", "pcs", { op: "project", id: p.id, project: pj.value });
         flash(note, "Сохранено"); load();
       } catch (e) { flash(note, e.message, true); }
     };
     for (const i of [nm, ni]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") saveLabels(); });
     return el("div", {}, t,
       (hw.disks || []).length ? el("div", {}, el("h3", { text: "Диски" }), disks) : el("div", { class: "mut", text: "Подробности о железе появятся после подключения агента версии 0.2.2 и новее." }),
-      el("div", { class: "row" }, nm, ni,
+      el("div", { class: "row" }, nm, pj, ni,
         el("button", { class: "pri", onclick: saveLabels, text: "Сохранить" }),
         el("span", { class: "sp" }),
         el("button", { class: "dng", onclick: async () => {

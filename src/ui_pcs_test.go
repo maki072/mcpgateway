@@ -99,3 +99,36 @@ func TestDeskName(t *testing.T) {
 		t.Fatal("deskList")
 	}
 }
+
+func TestDeskProject(t *testing.T) {
+	dir := t.TempDir()
+	dc := &DeskCfg{AgentURL: "https://gw.test", Registry: filepath.Join(dir, "desk.json"), KnownHosts: filepath.Join(dir, "kh")}
+	a := &App{cfg: &Config{Desk: dc, Hosts: map[string]HostCfg{}}}
+	a.desk = &deskHub{a: a, cfg: dc, agents: map[int]*deskAgent{11111: {ID: 11111}, 22222: {ID: 22222}},
+		byKey: map[string]int{}, live: map[int]*deskLive{11111: {}}}
+	if _, err := a.deskProject(11111, "Нет пробелам!"); err == nil {
+		t.Fatal("bad project name accepted")
+	}
+	for _, id := range []int{11111, 22222} {
+		if _, err := a.deskProject(id, " projects/TatProj "); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := a.host("pc-11111")
+	if err != nil || h.Group != "tatproj" || h.LogNode != "projects/tatproj/pcs/pc-11111" {
+		t.Fatalf("host: %+v %v", h, err)
+	}
+	if g := a.deskGroup("tatproj"); len(g) != 1 || g[0] != "pc-11111" { // 22222 is offline
+		t.Fatalf("group: %v", g)
+	}
+	hs, err := a.resolveHosts([]string{"@tatproj"}, true)
+	if err != nil || len(hs) != 1 {
+		t.Fatalf("@tatproj: %v %v", hs, err)
+	}
+	if !strings.Contains(a.deskList(), "project=tatproj") {
+		t.Fatal("deskList has no project")
+	}
+	if _, err := a.deskProject(11111, ""); err != nil || a.desk.agents[11111].Project != "" {
+		t.Fatal("clearing the project")
+	}
+}

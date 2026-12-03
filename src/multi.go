@@ -64,8 +64,12 @@ func (a *App) resolveHosts(list []string, write bool) ([]string, error) {
 					n++
 				}
 			}
+			for _, h := range a.deskGroup(g) { // PCs of the project that are online now
+				add(h)
+				n++
+			}
 			if n == 0 {
-				return nil, fmt.Errorf("unknown or empty group %q (groups are set in the config: hosts.<alias>.group)", g)
+				return nil, fmt.Errorf("unknown or empty group %q (groups: hosts.<alias>.group in the config, or the project of online PCs)", g)
 			}
 		default:
 			if _, err := a.host(e); err != nil {
@@ -182,7 +186,9 @@ func (a *App) logMulti(rs []hostResult, explicit string, x execArgs) string {
 	for _, r := range rs {
 		n := explicit
 		if n == "" {
-			n = a.cfg.Hosts[r.host].LogNode
+			if h, err := a.host(r.host); err == nil { // config hosts and PCs (their project)
+				n = h.LogNode
+			}
 		}
 		if n == "" {
 			continue

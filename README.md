@@ -39,8 +39,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.3.3:
-`439d0b8f7f56ffd9869f24659f07cf7ecfcd6a6eb908b71bfa9f08ad2487262d`
+Expected SHA-256 for v0.3.4:
+`ca3c52f1183c7bd31f70aa275fe4aab9b42e0705545f3249e4d7e9fde79eb9f1`
 
 ## Test
 
@@ -152,6 +152,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.3.4
+- Projects for PCs: a PC can be put into a kb project (web UI «Компьютеры»: picker with the `projects/` folders of the kb or a new one, project filter; `rd op=project`). Write-mode `ssh` to the PC then logs by default to `projects/<project>/pcs/pc-<id>`, and `hosts:["@<project>"]` includes the project's online PCs. `rd list` shows `project=`.
 
 ### v0.3.3
 - `mcpwin` v0.2.3: installing the service puts a shortcut «Удалённая помощь 016» on the desktop shared by all users (it opens the window with the ID and state); removing the service removes it. A service installed by an older version adds it once at its next start.

@@ -103,7 +103,8 @@ type deskAgent struct {
 	Ver      string    `json:"ver"`
 	Mode     string    `json:"mode"`
 	IP       string    `json:"ip"`
-	Name     string    `json:"name,omitempty"` // given by the operator in the web UI
+	Name     string    `json:"name,omitempty"`    // given by the operator in the web UI
+	Project  string    `json:"project,omitempty"` // kb project (projects/<project>): log node and @group of the PC
 	Note     string    `json:"note,omitempty"`
 	First    time.Time `json:"first"`
 	LastSeen time.Time `json:"last_seen"`
@@ -791,8 +792,12 @@ func (a *App) deskHost(name string) (HostCfg, bool) {
 	if ag == nil {
 		return HostCfg{}, false
 	}
-	return HostCfg{Addr: fmt.Sprintf("pc-%05d", id), Port: 22, Desc: "mcp016desk " + ag.Host, OS: "windows", SCPLegacy: true,
-		ROUser: "mcp", ROKey: a.cfg.Desk.ROKey, RWUser: "mcp", RWKey: a.cfg.Desk.RWKey, deskID: id}, true
+	hc := HostCfg{Addr: fmt.Sprintf("pc-%05d", id), Port: 22, Desc: "mcp016desk " + ag.Host, OS: "windows", SCPLegacy: true,
+		ROUser: "mcp", ROKey: a.cfg.Desk.ROKey, RWUser: "mcp", RWKey: a.cfg.Desk.RWKey, deskID: id}
+	if ag.Project != "" {
+		hc.Group, hc.LogNode = ag.Project, fmt.Sprintf("projects/%s/pcs/pc-%05d", ag.Project, id)
+	}
+	return hc, true
 }
 
 func (a *App) deskSSHOpts(h HostCfg) []string {
@@ -847,6 +852,9 @@ func (a *App) deskList() string {
 		}
 		if ag.Name != "" {
 			extra = " name=" + strconv.Quote(ag.Name) + extra
+		}
+		if ag.Project != "" {
+			extra = " project=" + ag.Project + extra
 		}
 		fmt.Fprintf(&sb, "pc-%05d\t%s\t%s\t%s\tuser=%s\t%s\t%s\tv%s\tip=%s%s\n", id, state, ag.Mode, rights, ag.User, ag.Host, ag.OS, ag.Ver, ag.IP, extra)
 	}
@@ -936,4 +944,44 @@ func (a *App) deskName(id int, name string) (string, error) {
 		return fmt.Sprintf("имя pc-%05d убрано", id), h.saveLocked()
 	}
 	return fmt.Sprintf("pc-%05d теперь называется %q", id, name), h.saveLocked()
+}
+
+var deskProjectRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+
+// deskProject puts a PC into a kb project ("" takes it out).
+func (a *App) deskProject(id int, p string) (string, error) {
+	p = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p), "projects/")))
+	if p != "" && !deskProjectRe.MatchString(p) {
+		return "", fmt.Errorf("проект %q: латинские буквы, цифры, '-', '_' или '.', до 40 символов", p)
+	}
+	h := a.desk
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ag := h.agents[id]
+	if ag == nil {
+		return "", fmt.Errorf("pc-%05d is not registered", id)
+	}
+	ag.Project = p
+	if p == "" {
+		return fmt.Sprintf("pc-%05d убран из проекта", id), h.saveLocked()
+	}
+	return fmt.Sprintf("pc-%05d в проекте %s (журнал: projects/%s/pcs/pc-%05d, группа @%s)", id, p, p, id, p), h.saveLocked()
+}
+
+// deskGroup: the online PCs of a project, for hosts:"@project".
+func (a *App) deskGroup(g string) []string {
+	if a.desk == nil {
+		return nil
+	}
+	h := a.desk
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for id, ag := range h.agents {
+		if ag.Project == g && h.live[id] != nil {
+			out = append(out, fmt.Sprintf("pc-%05d", id))
+		}
+	}
+	sort.Strings(out)
+	return out
 }

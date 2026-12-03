@@ -73,10 +73,11 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		var x struct {
-			Op   string `json:"op"`
-			ID   int    `json:"id"`
-			Note string `json:"note"`
-			Name string `json:"name"`
+			Op      string `json:"op"`
+			ID      int    `json:"id"`
+			Note    string `json:"note"`
+			Name    string `json:"name"`
+			Project string `json:"project"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&x); err != nil {
 			jerr(w, 400, "bad request")
@@ -87,6 +88,8 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 		switch x.Op {
 		case "name":
 			msg, err = a.deskName(x.ID, x.Name)
+		case "project":
+			msg, err = a.deskProject(x.ID, x.Project)
 		case "note":
 			msg, err = a.deskNote(x.ID, x.Note)
 		case "forget":
@@ -125,7 +128,25 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].LastSeen.After(out[j].LastSeen)
 	})
-	writeJSON(w, 200, map[string]any{"enabled": true, "pcs": out, "download": "/dl/mcp016desk.exe"})
+	projects := map[string]bool{}
+	if es, err := a.fsys.list("kb", "projects", 1, false); err == nil {
+		for _, e := range es {
+			if e.Type == "dir" {
+				projects[strings.TrimPrefix(e.Path, "projects/")] = true
+			}
+		}
+	}
+	for _, p := range out {
+		if p.Project != "" {
+			projects[p.Project] = true
+		}
+	}
+	pl := make([]string, 0, len(projects))
+	for p := range projects {
+		pl = append(pl, p)
+	}
+	sort.Strings(pl)
+	writeJSON(w, 200, map[string]any{"enabled": true, "pcs": out, "projects": pl, "download": "/dl/mcp016desk.exe"})
 }
 
 // uiPassword changes the passphrase: needs the current one; other web sessions are signed out.
