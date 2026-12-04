@@ -77,9 +77,6 @@ type Desk struct {
 	poke    chan struct{} // reconnect now
 	ctrlOut chan any
 	lastAct atomic.Int64
-
-	rpOnce sync.Once
-	rpNote string
 }
 
 func newDesk(conf *DeskConf, service bool, dataDir, exe string) (*Desk, error) {
@@ -544,41 +541,45 @@ func (d *Desk) reconnect() {
 	}
 }
 
-// restorePointOnce: before the first disruptive change of this run, try to create a system restore point.
-func (d *Desk) restorePointOnce(ctx context.Context) string {
-	d.rpOnce.Do(func() {
-		if !isElevated() {
-			d.rpNote = "restore point not created: the agent has no administrator rights (mcpwin elevate)"
-			return
-		}
-		d.addLog("info", "создаём точку восстановления системы…")
-		d.rpNote = d.createRestorePoint(ctx, "mcpdesk: before changes by "+d.conf.Name)
-		d.update(func(s *DeskState) { s.Restore = d.rpNote })
-	})
-	return d.rpNote
-}
+// lastRestorePointPS prints "last restore point: <time> (<hours> h ago) <description>" or "last restore point: none"
+// and leaves the age in hours in $age (-1 when there is none).
+const lastRestorePointPS = `$age = -1
+$last = Get-ComputerRestorePoint -ErrorAction SilentlyContinue -ErrorVariable rpErr | Sort-Object SequenceNumber | Select-Object -Last 1
+if ($rpErr) { 'last restore point: unknown (' + $rpErr[0] + ')' } elseif ($last) {
+  $t = [Management.ManagementDateTimeConverter]::ToDateTime($last.CreationTime)
+  $age = ((Get-Date) - $t).TotalHours
+  'last restore point: {0:yyyy-MM-dd HH:mm} ({1:N1} h ago) {2}' -f $t, $age, $last.Description
+} else { 'last restore point: none' }
+`
 
+// createRestorePoint runs only on an explicit "mcpwin restorepoint". Creating a point takes minutes,
+// so when the last one is younger than 24 h (Windows' own limit) it only reports that one.
 func (d *Desk) createRestorePoint(ctx context.Context, desc string) string {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	var out, errb strings.Builder
 	script := `$ErrorActionPreference='Stop'
+` + lastRestorePointPS + `if ($age -ge 0 -and $age -lt 24) { 'skipped: the last point is fresh enough'; return }
 try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue } catch {}
 $before = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
 Checkpoint-Computer -Description '` + strings.ReplaceAll(clip(desc, 200), "'", "''") + `' -RestorePointType MODIFY_SETTINGS -WarningVariable w 3>$null
 $after = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
 if ($after -gt $before) { 'created' } elseif ($w) { 'skipped: ' + ($w -join ' ') } else { 'skipped' }`
+	d.addLog("info", "проверяем точку восстановления системы…")
 	code, err := d.srv.runPS(ctx, script, false, &out, &errb)
 	res := strings.TrimSpace(out.String())
+	var note string
 	switch {
 	case err != nil:
-		return "restore point not created: " + err.Error()
+		note = "restore point not created: " + err.Error()
 	case code != 0:
-		return "restore point not created: " + clip(strings.TrimSpace(errb.String()), 200)
-	case res == "created":
+		note = "restore point not created: " + clip(strings.TrimSpace(errb.String()), 200)
+	case strings.HasSuffix(res, "created"):
 		d.addLog("info", "точка восстановления создана")
-		return "restore point created before the first disruptive change"
-	default: // Windows makes at most one per 24 h unless the frequency limit is changed
-		return "restore point not created (" + clip(res, 200) + "); Windows allows one per 24 h by default"
+		note = "restore point created: " + clip(desc, 200)
+	default:
+		note = clip(res, 400)
 	}
+	d.update(func(s *DeskState) { s.Restore = note })
+	return note
 }

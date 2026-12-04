@@ -337,7 +337,7 @@ func rdTool() tool {
 			"Commands: ssh op=exec host=pc-<id> (read/write like other hosts, PowerShell). ops: list — PCs, online, rights; status; info (hardware/system); diag (network); " +
 			"screens; screenshot(id[,display 0=primary|n|-1=all,max_width,quality]) returns the image; input(id,actions[],reason) — mouse/keyboard in screenshot pixels; " +
 			"clipboard(id,action=get|set[,text,reason]); message(id,text,reason); ask(id,text[,timeout_sec],reason) → yes/no/timeout; " +
-			"elevate(id,reason) — UAC prompt for the user; restorepoint(id[,text],reason); service(id,action=install|uninstall,reason,allow_disruptive) — access without the window; " +
+			"elevate(id,reason) — UAC prompt for the user; restorepoint(id[,text],reason) — never automatic: call it yourself only before a really risky change (registry, drivers, system files, uninstalls); skipped when the last point is < 24 h old, info shows the last one; service(id,action=install|uninstall,reason,allow_disruptive) — access without the window; " +
 			"update(id,reason) — push the current build; note(id,note); forget(id).",
 		Schema: obj(map[string]any{
 			"op": opProp("list", "status", "info", "diag", "screens", "screenshot", "input", "clipboard", "message", "ask", "elevate", "restorepoint", "service", "update", "name", "project", "note", "forget"),

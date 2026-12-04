@@ -39,8 +39,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.3.4:
-`ca3c52f1183c7bd31f70aa275fe4aab9b42e0705545f3249e4d7e9fde79eb9f1`
+Expected SHA-256 for v0.3.5:
+`ab909e32ff357c412b938346ee0e86241c7b1248742dfab88aa40ce99ae0986b`
 
 ## Test
 
@@ -152,6 +152,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.3.5
+- `mcpwin` v0.2.4: no automatic system restore point before disruptive commands any more (it cost minutes). `mcpwin restorepoint` / `rd op=restorepoint` is the only way, called by Claude before a really risky change; it first reads the last point and skips (saying when it was made) if it is younger than 24 h. `rd info` shows the last restore point.
 
 ### v0.3.4
 - Projects for PCs: a PC can be put into a kb project (web UI «Компьютеры»: picker with the `projects/` folders of the kb or a new one, project filter; `rd op=project`). Write-mode `ssh` to the PC then logs by default to `projects/<project>/pcs/pc-<id>`, and `hosts:["@<project>"]` includes the project's online PCs. `rd list` shows `project=`.

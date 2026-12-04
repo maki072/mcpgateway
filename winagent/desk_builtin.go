@@ -24,7 +24,7 @@ const deskHelpText = `mcpdesk (remote help over the gateway link) adds:
   mcpwin clipboard get        read the user's clipboard
   mcpwin clipboard set        (write) stdin becomes the clipboard text
   mcpwin elevate              (write) ask the user for administrator rights (UAC); the agent restarts elevated
-  mcpwin restorepoint [text]  (write) create a system restore point now
+  mcpwin restorepoint [text]  (write) system restore point, only before risky changes; skipped when the last one is < 24 h old (never automatic)
   mcpwin selfupdate <file>    (write) replace the agent with an uploaded build for the same gateway, restart
   mcpwin service install      (write, disruptive) keep access without the window (Windows service, starts with Windows)
   mcpwin service uninstall    (write, disruptive) remove the service
@@ -60,6 +60,8 @@ func (d *Desk) builtin(ctx context.Context, x *sess, sub, rest string, ch ssh.Ch
 		if err != nil {
 			return fail(err), true
 		}
+		// fixed script; restore points are readable only with the agent's own (admin) token
+		d.srv.runPS(ctx, lastRestorePointPS, false, ch, &errb)
 		return code, true
 	case "screens":
 		b, err := d.ui("screens", nil, nil)
@@ -329,6 +331,4 @@ $dev = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object
 $dev | Select-Object -First 10 | ForEach-Object { "  {0} [{1}] {2}" -f $_.FriendlyName, $_.Class, $_.Status }
 $av = Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct -ErrorAction SilentlyContinue
 if ($av) { "Antivirus: " + (($av | ForEach-Object { $_.displayName }) -join '; ') }
-$rp = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue)
-"Restore points: {0}" -f $rp.Count
 `

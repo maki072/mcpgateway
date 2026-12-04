@@ -324,12 +324,6 @@ func (s *Server) exec(ctx context.Context, x *sess, line string, ch ssh.Channel)
 	}
 	s.rwMu.Lock()
 	defer s.rwMu.Unlock()
-	if v.Level == lvDisruptive && s.desk != nil {
-		if note := s.desk.restorePointOnce(ctx); note != "" {
-			fmt.Fprintf(ch.Stderr(), "[mcpwin: %s]\n", note)
-			ev["restore_point"] = note
-		}
-	}
 	id, err := s.backup(pl.items, line)
 	if err != nil {
 		return deny("%v; nothing was run", err)
