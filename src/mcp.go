@@ -188,11 +188,7 @@ func (a *App) callTool(r *http.Request, cid string, params json.RawMessage) (any
 		a.audit.log(ev)
 		return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Error: " + err.Error()}}}, nil
 	}
-	content := []map[string]any{{"type": "text", "text": text}}
-	if img, ok := ev["_image"].(map[string]string); ok { // a tool may return one picture (rd screenshot)
-		delete(ev, "_image")
-		content = append(content, map[string]any{"type": "image", "data": img["data"], "mimeType": img["mime"]})
-	}
+	content := toolContent(text, logFields)
 	ev["out_bytes"] = len(text)
 	ev["in_bytes"] = len(p.Arguments)
 	a.audit.log(ev)
@@ -491,4 +487,14 @@ func baseTools() []tool {
 				return fmt.Sprintf("mcpgw %s\nuptime: %s\ncert expires: %s\nclients: %d, tokens: %d\nhosts: %d", version, time.Since(a.started).Round(time.Second), exp, nc, nt, len(a.cfg.Hosts)), nil, nil
 			}},
 	}
+}
+
+// toolContent is the MCP content of a successful call: the text, plus one picture when the tool returned one
+// in logFields["_image"] (rd screenshot). The picture never goes to the audit log.
+func toolContent(text string, logFields map[string]any) []map[string]any {
+	content := []map[string]any{{"type": "text", "text": text}}
+	if img, ok := logFields["_image"].(map[string]string); ok {
+		content = append(content, map[string]any{"type": "image", "data": img["data"], "mimeType": img["mime"]})
+	}
+	return content
 }

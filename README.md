@@ -39,8 +39,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.3.5:
-`ab909e32ff357c412b938346ee0e86241c7b1248742dfab88aa40ce99ae0986b`
+Expected SHA-256 for v0.3.7:
+`7f3628b7bbdec03e28c780148687eac8d2c6243abe77131303f14de730c4ee36`
 
 ## Test
 

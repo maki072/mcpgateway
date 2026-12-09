@@ -24,4 +24,5 @@ audit.log
 *.tgz
 *.xz
 *.zip
-tmp/
+tmp/# Local builds
+src/mcpgw.exe
