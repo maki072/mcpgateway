@@ -417,7 +417,7 @@ func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
 	d.update(func(s *DeskState) {
 		s.ID, s.Link, s.LinkErr, s.Since, s.Fails = wel.ID, linkOnline, "", time.Now(), 0
 	})
-	d.addLog("info", "подключено к серверу "+d.conf.Name)
+	d.addLog("info", "подключено к серверу помощи"+d.conf.wrap(" ", ""))
 	if d.service {
 		d.writeServiceStatus()
 	}

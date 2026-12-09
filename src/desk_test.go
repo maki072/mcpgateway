@@ -172,6 +172,15 @@ func TestDeskE2E(t *testing.T) {
 	}
 	exe, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	resp, err = http.Get(url + "/dl/help.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	qexe, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(qexe[len(qexe)-300:]), `"hide":true`) || strings.Contains(string(exe[len(exe)-300:]), `"hide":true`) {
+		t.Fatal("quiet build must carry hide=true, normal one not")
+	}
 	if string(exe[len(exe)-8:]) != "MCPDESK1" {
 		t.Fatal("download has no configuration trailer")
 	}

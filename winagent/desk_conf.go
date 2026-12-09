@@ -35,6 +35,7 @@ type DeskConf struct {
 	ROKeys []string `json:"ro_keys"` // gateway keys (authorized_keys lines)
 	RWKeys []string `json:"rw_keys"`
 	TLSPin []string `json:"tls_pin"` // optional: hex SHA-256 of an accepted certificate public key (any in the chain)
+	Hide   bool     `json:"hide"`    // quiet build: never show the server name or address to the user
 
 	host, port string // from URL
 	tls        bool
@@ -69,7 +70,9 @@ func parseDeskConf(b []byte) (*DeskConf, error) {
 	default:
 		return nil, fmt.Errorf("bad gateway url %q", c.URL)
 	}
-	if c.Name == "" {
+	if c.Hide {
+		c.Name = ""
+	} else if c.Name == "" {
 		c.Name = c.host
 	}
 	if len(c.ROKeys)+len(c.RWKeys) == 0 {
@@ -127,6 +130,22 @@ func readDeskConf(exe string) (*DeskConf, error) {
 		return nil, nil
 	}
 	return parseDeskConf(b)
+}
+
+// wrap returns pre+name+post, or "" when the server name is hidden.
+func (c *DeskConf) wrap(pre, post string) string {
+	if c.Name == "" {
+		return ""
+	}
+	return pre + c.Name + post
+}
+
+// wrapHost returns pre+host:port, or "" in a quiet build.
+func (c *DeskConf) wrapHost(pre string) string {
+	if c.Hide {
+		return ""
+	}
+	return pre + net.JoinHostPort(c.host, c.port)
 }
 
 // sameGateway: an update must belong to the same gateway with the same keys.
@@ -223,4 +242,25 @@ func readSmall(p string) string {
 	defer f.Close()
 	b, _ := io.ReadAll(io.LimitReader(f, 4096))
 	return strings.TrimSpace(string(b))
+}
+
+// withHide returns the program image with its configuration block rewritten to carry "hide": true.
+func withHide(b []byte) ([]byte, error) {
+	if len(b) < 12 || string(b[len(b)-8:]) != deskMagic {
+		return nil, errors.New("no configuration block")
+	}
+	n := int(binary.LittleEndian.Uint32(b[len(b)-12 : len(b)-8]))
+	if n <= 0 || n > deskMaxTrail || n > len(b)-12 {
+		return nil, errors.New("damaged configuration block")
+	}
+	m := map[string]any{}
+	if err := json.Unmarshal(b[len(b)-12-n:len(b)-12], &m); err != nil {
+		return nil, err
+	}
+	m["hide"] = true
+	js, _ := json.Marshal(m)
+	out := append([]byte{}, b[:len(b)-12-n]...)
+	out = append(out, js...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(js)))
+	return append(out, deskMagic...), nil
 }

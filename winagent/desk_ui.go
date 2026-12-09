@@ -165,7 +165,7 @@ func newConsoleUI(d *Desk) (*consoleUI, error) {
 	// mouse on, quick edit off (a click would otherwise freeze the program), no line input, no Ctrl+C signal
 	_ = windows.SetConsoleMode(in, 0x0080|0x0008|0x0010)
 	_ = windows.SetConsoleMode(out, 0x0001|0x0004|0x0008)
-	title, _ := windows.UTF16PtrFromString("Удалённая помощь — " + d.conf.Name)
+	title, _ := windows.UTF16PtrFromString("Удалённая помощь"+d.conf.wrap(" — ", ""))
 	procSetConsoleTitleW.Call(uintptr(unsafe.Pointer(title)))
 	u.write("\x1b[?1049h\x1b[?25l\x1b[2J")
 	go u.readInput()
@@ -351,7 +351,7 @@ func (u *consoleUI) render() {
 }
 
 func (u *consoleUI) titleBar(f *frame, sub string) {
-	left := bgTitle + cWhite + bold + " ◆ Удалённая помощь" + reset + bgTitle + cWhite + " · " + u.d.conf.Name
+	left := bgTitle + cWhite + bold + " ◆ Удалённая помощь" + reset + bgTitle + cWhite + u.d.conf.wrap(" · ", "")
 	if sub != "" {
 		left += " · " + sub
 	}
@@ -643,7 +643,7 @@ func (u *consoleUI) drawConsent(f *frame) {
 	f.add("  " + bold + cWhite + "Перед началом" + reset)
 	f.add("")
 	paras := []string{
-		"Эта программа даёт оператору сервера помощи «" + u.d.conf.Name + "» удалённый доступ к компьютеру: файлы, программы, настройки, экран, мышь и клавиатура.",
+		"Эта программа даёт оператору сервера помощи" + u.d.conf.wrap(" «", "»") + " удалённый доступ к компьютеру: файлы, программы, настройки, экран, мышь и клавиатура.",
 		"Подключиться может только оператор через этот сервер. Сам компьютер не принимает входящих подключений из сети.",
 		"Все действия оператора видны в этом окне. Перед изменениями сохраняются резервные копии. Пауза — клавиша P, полное отключение — закрыть окно.",
 	}

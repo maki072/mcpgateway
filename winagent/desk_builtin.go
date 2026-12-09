@@ -118,7 +118,7 @@ func (d *Desk) builtin(ctx context.Context, x *sess, sub, rest string, ch ssh.Ch
 			return deny("usage: mcpwin message <text>"), true
 		}
 		d.addLog("msg", rest)
-		if _, err := d.sendMessage("Сообщение от оператора ("+d.conf.Name+")", rest, mbOK|mbIconInfo, 0, false); err != nil {
+		if _, err := d.sendMessage("Сообщение от оператора"+d.conf.wrap(" (", ")"), rest, mbOK|mbIconInfo, 0, false); err != nil {
 			return fail(err), true
 		}
 		io.WriteString(ch, "message shown\n")
@@ -138,7 +138,7 @@ func (d *Desk) builtin(ctx context.Context, x *sess, sub, rest string, ch ssh.Ch
 			return deny("usage: mcpwin ask [seconds] <question>"), true
 		}
 		d.addLog("msg", "вопрос: "+rest)
-		r, err := d.sendMessage("Вопрос от оператора ("+d.conf.Name+")", rest, mbYesNo|mbIconQuest, time.Duration(secs)*time.Second, true)
+		r, err := d.sendMessage("Вопрос от оператора"+d.conf.wrap(" (", ")"), rest, mbYesNo|mbIconQuest, time.Duration(secs)*time.Second, true)
 		if err != nil {
 			return fail(err), true
 		}
@@ -277,6 +277,11 @@ func (d *Desk) selfUpdate(ch ssh.Channel, rest string, ev map[string]any, deny f
 	b, err := os.ReadFile(src)
 	if err != nil || len(b) < 1<<20 || string(b[:2]) != "MZ" {
 		return deny("not a Windows program")
+	}
+	if d.conf.Hide && !nc.Hide { // a quiet copy stays quiet
+		if b, err = withHide(b); err != nil {
+			return fail(err)
+		}
 	}
 	old := d.exe + ".old"
 	_ = os.Remove(old)

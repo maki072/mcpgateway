@@ -399,7 +399,7 @@ async function viewPCs(host) {
   const pf = el("select", { onchange: () => draw() });
   host.append(note, el("div", { class: "card" }, el("div", { class: "row" }, el("b", { text: "Компьютеры удалённой помощи" }), filter, pf,
     el("button", { onclick: () => load(), text: "Обновить" }), el("span", { class: "sp" }),
-    el("a", { href: "/dl/mcp016desk.exe", text: "скачать программу" }))), box);
+    el("a", { href: "/dl/mcp016desk.exe", text: "скачать программу" }), " · ", el("a", { href: "/dl/help.exe", text: "скрытая версия" }))), box);
   filter.addEventListener("input", () => draw());
   async function load() {
     if (!host.isConnected) { clearInterval(timer); return; }

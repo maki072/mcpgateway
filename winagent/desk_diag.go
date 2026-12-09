@@ -360,9 +360,12 @@ func diagnose(ctx context.Context, conf *DeskConf) *DiagReport {
 			addrs, err := net.DefaultResolver.LookupHost(rctx, conf.host)
 			c2()
 			gwDNS = err == nil
-			c := DiagCheck{Group: "Сервер", Name: "Адрес сервера " + conf.host, OK: err == nil}
+			c := DiagCheck{Group: "Сервер", Name: "Адрес сервера" + conf.wrapHost(" "), OK: err == nil}
 			if err == nil {
 				c.Detail = strings.Join(addrs, ", ")
+				if conf.Hide {
+					c.Detail = "найден"
+				}
 			} else {
 				c.Detail = shortErr(err)
 				add(c)
@@ -374,7 +377,7 @@ func diagnose(ctx context.Context, conf *DeskConf) *DiagReport {
 		}
 		raw, err := dialRaw(ctx, conf.host, conf.port, px)
 		gwTCP = err == nil
-		c := DiagCheck{Group: "Сервер", Name: "Соединение с " + net.JoinHostPort(conf.host, conf.port), OK: err == nil, Detail: "установлено"}
+		c := DiagCheck{Group: "Сервер", Name: "Соединение с сервером" + conf.wrapHost(" "), OK: err == nil, Detail: "установлено"}
 		if err != nil {
 			c.Detail = shortErr(err)
 			add(c)
@@ -403,7 +406,7 @@ func diagnose(ctx context.Context, conf *DeskConf) *DiagReport {
 		b, _ := io.ReadAll(io.LimitReader(raw, 2048))
 		raw.Close()
 		gwHTTP = strings.Contains(string(b), "mcpdesk-ok")
-		c = DiagCheck{Group: "Сервер", Name: "Сервер помощи " + conf.Name, OK: gwHTTP, Detail: "отвечает"}
+		c = DiagCheck{Group: "Сервер", Name: "Сервер помощи" + conf.wrap(" ", ""), OK: gwHTTP, Detail: "отвечает"}
 		if !gwHTTP {
 			first := strings.SplitN(string(b), "\r\n", 2)[0]
 			if first == "" {

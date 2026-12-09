@@ -149,9 +149,9 @@ type deskHub struct {
 	shots    map[int]shotGeom
 	dirty    bool
 	binMu    sync.Mutex
-	binCache []byte
-	binMod   time.Time
-	binSum   string
+	binCache [2][]byte // [1] is the quiet build
+	binMod   [2]time.Time
+	binSum   [2]string
 }
 
 func readPub(path string) (string, error) {
@@ -314,6 +314,7 @@ func (h *deskHub) routes(m *http.ServeMux) {
 	m.HandleFunc("/agent/stream", g(h.handleStream))
 	m.HandleFunc("/dl/mcp016desk.exe", g(h.handleDownload))
 	m.HandleFunc("/dl/mcpdesk.exe", g(h.handleDownload)) // links from v0.3.0
+	m.HandleFunc("/dl/help.exe", g(h.handleDownload))    // quiet build: no server name or address on the PC
 	m.HandleFunc("/{$}", g(h.handlePage))
 }
 
@@ -692,15 +693,19 @@ func (h *deskHub) maintain() {
 
 // ---- download ----
 
-func (h *deskHub) binary() ([]byte, string, error) {
+func (h *deskHub) binary(quiet ...bool) ([]byte, string, error) {
+	v := 0
+	if len(quiet) > 0 && quiet[0] {
+		v = 1
+	}
 	h.binMu.Lock()
 	defer h.binMu.Unlock()
 	st, err := os.Stat(h.cfg.Binary)
 	if err != nil {
 		return nil, "", err
 	}
-	if h.binCache != nil && st.ModTime().Equal(h.binMod) {
-		return h.binCache, h.binSum, nil
+	if h.binCache[v] != nil && st.ModTime().Equal(h.binMod[v]) {
+		return h.binCache[v], h.binSum[v], nil
 	}
 	b, err := os.ReadFile(h.cfg.Binary)
 	if err != nil {
@@ -710,15 +715,15 @@ func (h *deskHub) binary() ([]byte, string, error) {
 		return nil, "", errors.New("desk binary is not a Windows program")
 	}
 	trailer, _ := json.Marshal(map[string]any{"url": h.cfg.AgentURL, "name": h.cfg.Name,
-		"ro_keys": []string{h.roPub}, "rw_keys": []string{h.rwPub}, "tls_pin": h.cfg.TLSPin})
+		"ro_keys": []string{h.roPub}, "rw_keys": []string{h.rwPub}, "tls_pin": h.cfg.TLSPin, "hide": v == 1})
 	out := make([]byte, 0, len(b)+len(trailer)+12)
 	out = append(out, b...)
 	out = append(out, trailer...)
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(trailer)))
 	out = append(out, "MCPDESK1"...)
 	sum := sha256.Sum256(out)
-	h.binCache, h.binMod, h.binSum = out, st.ModTime(), hex.EncodeToString(sum[:])
-	return out, h.binSum, nil
+	h.binCache[v], h.binMod[v], h.binSum[v] = out, st.ModTime(), hex.EncodeToString(sum[:])
+	return out, h.binSum[v], nil
 }
 
 func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -730,14 +735,19 @@ func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many downloads, try later", http.StatusTooManyRequests)
 		return
 	}
-	b, _, err := h.binary()
+	quiet := r.URL.Path == "/dl/help.exe"
+	b, _, err := h.binary(quiet)
 	if err != nil {
 		log.Printf("desk download: %v", err)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
-	w.Header().Set("Content-Disposition", `attachment; filename="mcp016desk.exe"`)
+	fn := "mcp016desk.exe"
+	if quiet {
+		fn = "help.exe"
+	}
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+fn+"\"")
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	_, _ = w.Write(b)
 }
@@ -748,22 +758,26 @@ body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;backgr
 main{max-width:560px;padding:32px;margin:16px;background:#161b22;border:1px solid #30363d;border-radius:14px}
 h1{margin:0 0 4px;font-size:26px}.sub{color:#8b949e;margin:0 0 24px}
 a.btn{display:inline-block;background:#238636;color:#fff;text-decoration:none;font-weight:600;padding:14px 26px;border-radius:10px;font-size:18px}
+a.btn.alt{background:#30363d}a.btn.alt:hover{background:#3d444d}
+.btns{display:flex;flex-wrap:wrap;gap:10px}.btns a.btn{margin:0}.btns a.btn small{display:block;font-size:12px;font-weight:400;opacity:.85}
 a.btn:hover{background:#2ea043}ol{padding-left:22px;margin:24px 0}li{margin:8px 0}.small{color:#8b949e;font-size:13px;word-break:break-all}
 b{color:#56d4dd}</style></head><body><main>
 <h1>◆ Удалённая помощь</h1><p class="sub">сервер {{name}}</p>
-<a class="btn" href="/dl/mcp016desk.exe">Скачать программу для Windows</a>
-<ol><li>Скачайте и запустите <b>mcp016desk.exe</b>. Windows спросит разрешение на права администратора — лучше разрешить, но можно и отказаться.</li>
+<div class="btns"><a class="btn" href="/dl/mcp016desk.exe">Скачать для Windows<small>показывает имя сервера</small></a>
+<a class="btn alt" href="/dl/help.exe">Скачать для Windows (скрытая)<small>без имени и адреса сервера</small></a></div>
+<ol><li>Скачайте и запустите программу (<b>mcp016desk.exe</b> или <b>help.exe</b>). Windows спросит разрешение на права администратора — лучше разрешить, но можно и отказаться.</li>
 <li>В окне программы появится <b>ID из 5 цифр</b> — назовите его оператору (кнопка «Копировать ID» скопирует его).</li>
 <li>Пока окно открыто, оператор может помочь. Все его действия видны в окне; <b>P</b> — пауза, закрыть окно — отключить доступ.</li></ol>
-<p class="small">Если Windows предупредит о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».<br>SHA-256: {{sum}}</p>
+<p class="small">Если Windows предупредит о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».<br>SHA-256: {{sum}}<br>SHA-256 (скрытая): {{sum2}}</p>
 </main></body></html>`
 
 func (h *deskHub) handlePage(w http.ResponseWriter, r *http.Request) {
 	_, sum, err := h.binary()
-	if err != nil {
-		sum = "недоступно"
+	_, sum2, err2 := h.binary(true)
+	if err != nil || err2 != nil {
+		sum, sum2 = "недоступно", "недоступно"
 	}
-	page := strings.NewReplacer("{{name}}", htmlEsc(h.cfg.Name), "{{sum}}", sum).Replace(deskPage)
+	page := strings.NewReplacer("{{name}}", htmlEsc(h.cfg.Name), "{{sum}}", sum, "{{sum2}}", sum2).Replace(deskPage)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, page)
 }
