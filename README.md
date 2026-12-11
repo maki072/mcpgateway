@@ -43,8 +43,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.4.0:
-`6ea002627390a7a57b81432d99ae1d33eafd8fde2af64a5e640f9bed42517441`
+Expected SHA-256 for v0.4.1:
+`7f06f8026aa279d8520b82ed155cf8890af208ef297e54ba719590f7a473a470`
 
 ## Test
 
@@ -156,6 +156,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.4.1
+- `mcpgw setup` hides the passphrase again while it is typed (stty ran without the terminal, so the input was echoed).
 
 ### v0.4.0
 - Device logins: the `login` tool and the web UI tab «Входы» (see [Features](#features)). The assistant never sees the device password: the user enters it on the page, the gateway authenticates and keeps the session in memory.

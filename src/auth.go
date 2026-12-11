@@ -216,8 +216,10 @@ func runTOTP(enable bool, args []string) int {
 
 func readSecret(prompt string) string {
 	fmt.Fprint(os.Stderr, prompt)
-	_ = exec.Command("stty", "-echo").Run()
-	defer func() { _ = exec.Command("stty", "echo").Run(); fmt.Fprintln(os.Stderr) }()
+	// stty changes the terminal on its stdin: without the terminal it does nothing and the passphrase is echoed.
+	stty := func(arg string) { c := exec.Command("stty", arg); c.Stdin = os.Stdin; _ = c.Run() }
+	stty("-echo")
+	defer func() { stty("echo"); fmt.Fprintln(os.Stderr) }()
 	line, _ := stdinReader.ReadString('\n')
 	return strings.TrimRight(line, "\r\n")
 }
