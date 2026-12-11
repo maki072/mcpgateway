@@ -349,6 +349,9 @@ next:
 			break
 		}
 		fmt.Fprintf(&sb, "%s | %s | score %d", h.doc.Path, h.doc.Title, h.score)
+		if h.doc.Updated != "" { // lets the reader judge whether a fact is fresh enough to trust
+			fmt.Fprintf(&sb, " | updated %s", h.doc.Updated)
+		}
 		if h.snippet != "" {
 			fmt.Fprintf(&sb, "\n    %s", h.snippet)
 		}

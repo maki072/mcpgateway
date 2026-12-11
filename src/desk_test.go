@@ -289,6 +289,17 @@ func TestDeskE2E(t *testing.T) {
 			t.Fatalf("screenshot is black (mean %d)", sum/n)
 		}
 	}
+	// zoom into the top-left quarter of that 800 px picture: native pixels, so it is wider than the 200 px it covered
+	if s, lf, err := a.rdRun(context.Background(), "screenshot", rdArgs{ID: host, Region: []float64{0, 0, 200, 150}}); err != nil || lf["_image"] == nil || !strings.Contains(s, "zoom:") {
+		t.Fatalf("zoom: %v %s", err, s)
+	} else {
+		raw, _ := base64.StdEncoding.DecodeString(lf["_image"].(map[string]string)["data"])
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+		if err != nil || cfg.Width <= 200 {
+			t.Fatalf("zoom is not sharper: %v %+v", err, cfg)
+		}
+		t.Log(strings.SplitN(s, "\n", 2)[0])
+	}
 	if s := rd("diag", rdArgs{}); !strings.Contains(s, "diagnostics") {
 		t.Fatalf("diag: %s", s)
 	}

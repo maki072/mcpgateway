@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -117,6 +115,8 @@ type rdArgs struct {
 	Note            string           `json:"note"`
 	Name            string           `json:"name"`
 	Project         string           `json:"project"`
+	Region          []float64        `json:"region"`     // screenshot: [x,y,w,h] in the last picture's pixels
+	Screenshot      bool             `json:"screenshot"` // input: take a screenshot afterwards
 }
 
 func textOut(b []byte, stderr string, code int) string {
@@ -193,45 +193,8 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 	case "screens":
 		return read("mcpwin screens", 30*time.Second)
 	case "screenshot":
-		mw := x.MaxWidth
-		if mw == 0 {
-			mw = 1600
-		}
-		q := x.Quality
-		if q == 0 {
-			q = 70
-		}
-		b, se, code, err := a.deskCall(ctx, id, false, fmt.Sprintf("mcpwin screenshot %d %d %d", x.Display, mw, q), nil, "", false, 90*time.Second)
-		if err != nil {
-			return "", lf, err
-		}
-		if code != 0 || len(b) < 8 {
-			return "", lf, errors.New("screenshot failed: " + clip(se, 400))
-		}
-		n := int(binary.BigEndian.Uint32(b))
-		if n <= 0 || n > len(b)-4 {
-			return "", lf, errors.New("screenshot: bad answer from the agent")
-		}
-		var meta shotMeta
-		if err := json.Unmarshal(b[4:4+n], &meta); err != nil || meta.Scale <= 0 {
-			return "", lf, errors.New("screenshot: bad header")
-		}
-		img := b[4+n:]
-		a.desk.mu.Lock()
-		a.desk.shots[id] = shotGeom{Left: meta.Left, Top: meta.Top, Scale: meta.Scale, At: time.Now()}
-		a.desk.mu.Unlock()
-		saved := ""
-		rel := fmt.Sprintf("desk/pc-%05d-%s.jpg", id, time.Now().Format("20060102-150405"))
-		if p, err := a.fsys.tmpLocalPath(rel); err == nil {
-			_ = os.MkdirAll(path.Dir(p), 0o750)
-			if os.WriteFile(p, img, 0o640) == nil {
-				saved = " saved as tmp:" + rel
-			}
-		}
-		lf["bytes"] = len(img)
-		lf["_image"] = map[string]string{"data": base64.StdEncoding.EncodeToString(img), "mime": "image/jpeg"}
-		return fmt.Sprintf("pc-%05d screen %dx%d at %d,%d, image %dx%d (scale %.3f).%s\nrd input takes x,y in this image's pixels (converted to screen pixels); screen_coords=true for raw screen pixels.\ndisplays:\n%s",
-			id, meta.Width, meta.Height, meta.Left, meta.Top, meta.ImgW, meta.ImgH, meta.Scale, saved, strings.TrimSpace(meta.Screens)), lf, nil
+		s, err := a.rdShot(ctx, id, x, lf)
+		return s, lf, err
 	case "input":
 		if len(x.Actions) == 0 || len(x.Actions) > 100 {
 			return "", lf, errors.New("actions: 1-100 items like {\"a\":\"click\",\"x\":100,\"y\":200} {\"a\":\"type\",\"text\":\"...\"} {\"a\":\"key\",\"keys\":\"ctrl+s\"} {\"a\":\"scroll\",\"dy\":-3} {\"a\":\"drag\",\"x\":..,\"y\":..,\"x2\":..,\"y2\":..} {\"a\":\"wait\",\"ms\":500}")
@@ -252,10 +215,10 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 			for _, act := range x.Actions {
 				for _, pair := range [][2]string{{"x", "y"}, {"x2", "y2"}} {
 					if xv, ok := act[pair[0]].(float64); ok {
-						act[pair[0]] = g.Left + int(math.Round(xv/g.Scale))
+						act[pair[0]] = int(math.Round(g.Left + xv/g.Scale))
 					}
 					if yv, ok := act[pair[1]].(float64); ok {
-						act[pair[1]] = g.Top + int(math.Round(yv/g.Scale))
+						act[pair[1]] = int(math.Round(g.Top + yv/g.Scale))
 					}
 				}
 			}
@@ -263,7 +226,18 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 		js, _ := json.Marshal(x.Actions)
 		lf["actions"] = clip(string(js), 1000)
 		a.deskTell(id, "оператор управляет мышью/клавиатурой")
-		return write("mcpwin input", js, false, 120*time.Second)
+		s, lf, err := write("mcpwin input", js, false, 120*time.Second)
+		if err != nil || !x.Screenshot {
+			return s, lf, err
+		}
+		// one call instead of input + screenshot: wait for the screen to settle, then look
+		time.Sleep(700 * time.Millisecond)
+		x.Region = nil // a region refers to an earlier picture, not to "what changed"
+		shot, serr := a.rdShot(ctx, id, x, lf)
+		if serr != nil {
+			return s + "\n--- screenshot after input failed: " + serr.Error(), lf, nil
+		}
+		return s + "\n--- screenshot after input ---\n" + shot, lf, nil
 	case "clipboard":
 		switch x.Action {
 		case "", "get":
@@ -335,13 +309,13 @@ func rdTool() tool {
 	return tool{Name: "rd", Destructive: true,
 		Description: "Remote help for Windows PCs running mcp016desk (users download it from the gateway page and tell their 5-digit id). " +
 			"Commands: ssh op=exec host=pc-<id> (read/write like other hosts, PowerShell). ops: list — PCs, online, rights; status; info (hardware/system); diag (network); " +
-			"screens; screenshot(id[,display 0=primary|n|-1=all,max_width,quality]) returns the image; input(id,actions[],reason) — mouse/keyboard in screenshot pixels; " +
+			"screens; screenshot(id[,display 0=primary|n|-1=all,max_width,quality,region]) returns the image; region=[x,y,w,h] in the last picture zooms in (sharp, cheap) instead of a bigger full screen; input(id,actions[],reason[,screenshot=true]) — mouse/keyboard in screenshot pixels, screenshot=true returns the screen after it in the same call;" +
 			"clipboard(id,action=get|set[,text,reason]); message(id,text,reason); ask(id,text[,timeout_sec],reason) → yes/no/timeout; " +
 			"elevate(id,reason) — UAC prompt for the user; restorepoint(id[,text],reason) — never automatic: call it yourself only before a really risky change (registry, drivers, system files, uninstalls); skipped when the last point is < 24 h old, info shows the last one; service(id,action=install|uninstall,reason,allow_disruptive) — access without the window; " +
 			"update(id,reason) — push the current build; note(id,note); forget(id).",
 		Schema: obj(map[string]any{
 			"op": opProp("list", "status", "info", "diag", "screens", "screenshot", "input", "clipboard", "message", "ask", "elevate", "restorepoint", "service", "update", "name", "project", "note", "forget"),
-			"id": str("5-digit id or pc-<id>"), "display": num("screenshot: 0 = primary (default), n = n-th display, -1 = all"), "max_width": num("screenshot: px, default 1600"),
+			"id": str("5-digit id or pc-<id>"), "display": num("screenshot: 0 = primary (default), n = n-th display, -1 = all"), "max_width": num("screenshot: px, default 1024"), "region": arr("number", "screenshot: [x,y,w,h] in the last picture's pixels: zoom in at native resolution"), "screenshot": flag("input: return a screenshot after the actions"),
 			"quality": num("screenshot: JPEG 20-95"), "actions": map[string]any{"type": "array", "items": map[string]any{"type": "object"},
 				"description": `input: [{"a":"click","x":10,"y":20[,"button":"right","double":true]},{"a":"type","text":"..."},{"a":"key","keys":"ctrl+shift+esc"},{"a":"scroll","dy":-3},{"a":"drag","x":..,"y":..,"x2":..,"y2":..},{"a":"move"},{"a":"wait","ms":500}]`},
 			"screen_coords": flag("input: x,y are screen pixels"), "text": str("message/ask/clipboard set/restorepoint text"),

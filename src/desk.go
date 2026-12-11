@@ -127,9 +127,12 @@ type deskLive struct {
 	done     chan struct{}
 }
 
+// shotGeom maps the last picture to the screen: screen = Left + x/Scale (Left/Top may be fractional after a region crop).
 type shotGeom struct {
-	Left, Top int
+	Left, Top float64
 	Scale     float64
+	W, H      int // picture size
+	Display   int
 	At        time.Time
 }
 

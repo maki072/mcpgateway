@@ -239,7 +239,7 @@ func decode(raw json.RawMessage, v any) error {
 			return fmt.Errorf("invalid arguments: field %s: expected %s", te.Field, te.Type)
 		}
 		switch probe.(type) {
-		case float64, bool:
+		case float64, bool, []any: // e.g. region "[10,20,300,200]"
 		default:
 			return fmt.Errorf("invalid arguments: field %s: expected %s", te.Field, te.Type)
 		}

@@ -43,8 +43,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.4.2:
-`d7c01d25dcbe221e5fca2e264945acf65e92ad5bc2734e7edef081807e2bb39d`
+Expected SHA-256 for v0.5.0:
+`857ede3b66f3c761a1da17ebdaca155576f99f04875c5d638bb934fae9034c29`
 
 ## Test
 
@@ -133,7 +133,7 @@ The same `mcpwin` binary has a second role: a remote-help agent for desktop PCs,
 
 **Service.** Button `S` installs the agent as the `mcp016desk` Windows service (unattended access, survives reboots; the exe goes to `%ProgramFiles%\mcp016desk`, data to `%ProgramData%\mcpdesk`). Screenshots, input, clipboard and messages then run through a helper in the user's session. The window then shows the service's state (ID, link, operator, log) and its buttons (pause, diagnostics, reconnect) go to the service: it publishes its status in `%ProgramData%\mcpdesk\public` (users: read only) and reads requests from `public\cmd.txt`, the one file there users may write. With the service installed, a shortcut «Удалённая помощь 016» on the shared desktop opens this window. The same button removes the service, and the window carries on by itself.
 
-**`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `screenshot` (returns the image), `input` (mouse and keyboard in screenshot coordinates), `clipboard`, `message`, `ask` (a yes/no question to the user), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
+**`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `screenshot` (returns the image, 1024 px wide by default; `region=[x,y,w,h]` in the last picture zooms in at native resolution), `input` (mouse and keyboard in screenshot coordinates; `screenshot=true` returns the screen after it in the same call), `clipboard`, `message`, `ask` (a yes/no question to the user), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
 
 ### Gateway setup
 
