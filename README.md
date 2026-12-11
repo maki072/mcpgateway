@@ -43,8 +43,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.4.1:
-`7f06f8026aa279d8520b82ed155cf8890af208ef297e54ba719590f7a473a470`
+Expected SHA-256 for v0.4.2:
+`d7c01d25dcbe221e5fca2e264945acf65e92ad5bc2734e7edef081807e2bb39d`
 
 ## Test
 
@@ -156,6 +156,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.4.2
+- Secret masking no longer hides values of settings that only name a secret (`password-authentication: yes-if-no-key`, `true`, `required`, …); real values are still masked.
 
 ### v0.4.1
 - `mcpgw setup` hides the passphrase again while it is typed (stty ran without the terminal, so the input was echoed).

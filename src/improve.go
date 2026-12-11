@@ -24,6 +24,9 @@ var secretTokens = regexp.MustCompile(`\b(cfut_|cfat_|gh[pousr]_|github_pat_|xox
 // secretAssign matches key=value / key: value pairs whose key names a secret.
 var secretAssign = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key)[A-Za-z0-9_.-]*"?)(\s*[=:]\s*)("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;&|)}\]]{4,})`)
 
+// settingValue: values of a setting that only names a secret (password-authentication: yes-if-no-key), never secrets.
+var settingValue = regexp.MustCompile(`(?i)^["']?(true|false|none|null|enabled?|disabled?|required|optional|yes-if-no-key|prohibit-password|without-password|forced-commands-only)["']?$`)
+
 var secretAuth = regexp.MustCompile(`(?i)(authorization:\s*(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}`)
 
 // maskSecrets replaces private keys, well-known token formats and secret-looking assignments with ***.
@@ -42,7 +45,7 @@ func maskSecrets(s string) string {
 	s = secretAssign.ReplaceAllStringFunc(s, func(m string) string {
 		sm := secretAssign.FindStringSubmatch(m)
 		v := sm[3]
-		if v == "***" || strings.HasPrefix(v, "$") || strings.HasPrefix(v, "\"$") || strings.Contains(v, "***") {
+		if v == "***" || settingValue.MatchString(v) || strings.HasPrefix(v, "$") || strings.HasPrefix(v, "\"$") || strings.Contains(v, "***") {
 			return m // a variable reference or already masked
 		}
 		return sm[1] + sm[2] + "***"

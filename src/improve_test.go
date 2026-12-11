@@ -65,6 +65,10 @@ func TestMaskSecrets(t *testing.T) {
 		"TOKEN=$TOKEN curl":      "TOKEN=$TOKEN curl",
 		"ls -la /etc/ssh":        "ls -la /etc/ssh",
 		"secret_file=/etc/x.env": "secret_file=***",
+		"           password-authentication: yes-if-no-key": "           password-authentication: yes-if-no-key",
+		`"require_password": true`:                          `"require_password": true`,
+		"PasswordAuthentication=prohibit-password":          "PasswordAuthentication=prohibit-password",
+		"password=yes-if-no-key-but-not-really":             "password=***",
 	}
 	for in, want := range cases {
 		if got := maskSecrets(in); got != want {
