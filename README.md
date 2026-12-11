@@ -14,6 +14,10 @@ The gateway gives the assistant five tools, a searchable knowledge base about yo
   Supports command batches, background jobs, and gateway-side `grep | head | tail | wc | sort | uniq` filtering to keep output small.
 - **Network (`net`)** – network-device commands (for example RouterOS `print`).
 - **Remote help (`rd`)** – an AnyDesk-style agent for Windows PCs: the user downloads one exe from the gateway page, gets a 5-digit ID, and the assistant reaches the PC through the gateway (commands, files, screenshots, mouse and keyboard). See [Remote help](#remote-help-for-windows-pcs-mcpdesk).
+- **Device logins (`login`)** – for a device that only takes a password. The assistant files a request (`op=request`), the user types the password on the gateway's web UI (tab «Входы», works from a phone), and the gateway signs in by itself; the assistant only gets the session id and works through `op=exec` (SSH) or `op=http` (web). Passwords stay in the gateway's memory for the session (default 30 min, at most 8 h), are never logged or returned and are masked in output; nothing is installed on the device.
+  - SSH: password or keyboard-interactive, with a one-time code if the device asks (`otp`); one master connection carries all commands; `sudo` or `su` on demand (`elevate`, then `as_root`); a dropped connection is re-opened with the stored password (not after a one-time code). Host keys are trusted on first use (`devlogin_known_hosts` next to the state file).
+  - Web: `basic`, `digest`, `bearer` (token), `header` (API key in a named header), `form` (an HTML login form; hidden fields such as CSRF tokens and pre-login cookies are carried over) and `json` (an API login; cookies, or a token from `token_path` sent as `Authorization: Bearer` or in `header_name`). Requests go only to the login's origin; non-GET needs `mode=write`.
+  - Not covered: logins that hash the password in the page's JavaScript (use the device's API instead), CAPTCHAs, telnet and serial consoles.
 - **Status (`status`)** – gateway state and a compact, filterable audit log.
 - **OAuth 2.1** (dynamic client registration, PKCE) for MCP clients, a web UI, and Cloudflare Turnstile on remote login.
 - **Safe output** – private keys, tokens and passwords are masked in command output and in the audit log; large outputs are trimmed to the start and the end.
@@ -39,8 +43,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.3.7:
-`7f3628b7bbdec03e28c780148687eac8d2c6243abe77131303f14de730c4ee36`
+Expected SHA-256 for v0.4.0:
+`6ea002627390a7a57b81432d99ae1d33eafd8fde2af64a5e640f9bed42517441`
 
 ## Test
 
@@ -152,6 +156,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.4.0
+- Device logins: the `login` tool and the web UI tab «Входы» (see [Features](#features)). The assistant never sees the device password: the user enters it on the page, the gateway authenticates and keeps the session in memory.
 
 ### v0.3.5
 - `mcpwin` v0.2.4: no automatic system restore point before disruptive commands any more (it cost minutes). `mcpwin restorepoint` / `rd op=restorepoint` is the only way, called by Claude before a really risky change; it first reads the last point and skips (saying when it was made) if it is younger than 24 h. `rd info` shows the last restore point.

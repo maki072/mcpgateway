@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.3.7"
+const version = "0.4.0"
 
 // HostCfg describes one SSH target. RO credentials are used for mode=read,
 // RW credentials only for mode=write (and uploads).
@@ -230,6 +230,9 @@ type App struct {
 }
 
 func main() {
+	if sock := os.Getenv("MCPGW_ASKPASS"); sock != "" { // ssh runs us as SSH_ASKPASS during a device login
+		os.Exit(runAskpass(sock, os.Args[1:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "desk-pipe" {
 		os.Exit(runDeskPipe(os.Args[2:]))
 	}
@@ -306,6 +309,7 @@ func main() {
 		}
 	}
 	go app.maintenance(ctx)
+	go devLogins.janitor(ctx)
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,

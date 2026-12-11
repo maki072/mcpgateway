@@ -148,14 +148,20 @@ function showLogin(note) {
 function start() {
   clear($app);
   const nav = el("nav");
-  const tabs = [["files", "Файлы"], ["pcs", "Компьютеры"], ["search", "Поиск"], ["stats", "Статистика"], ["backups", "Бэкапы"], ["audit", "Аудит"]];
+  const tabs = [["files", "Файлы"], ["pcs", "Компьютеры"], ["logins", "Входы"], ["search", "Поиск"], ["stats", "Статистика"], ["backups", "Бэкапы"], ["audit", "Аудит"]];
   const view = el("main");
-  const draw = () => {
+  const drawNav = () => {
     clear(nav);
-    for (const [id, name] of tabs) nav.append(el("button", { class: tab === id ? "on" : "", onclick: () => { if (!leave()) return; tab = id; draw(); }, text: name }));
-    clear(view);
-    ({ files: viewFiles, pcs: viewPCs, password: viewPassword, search: viewSearch, stats: viewStats, backups: viewBackups, audit: viewAudit })[tab](view);
+    for (const [id, name] of tabs) nav.append(el("button", { class: tab === id ? "on" : "", onclick: () => { if (!leave()) return; tab = id; draw(); }, text: id === "logins" && loginsWaiting ? name + " (" + loginsWaiting + ")" : name }));
   };
+  const draw = () => {
+    if (loginTick) { clearInterval(loginTick); loginTick = null; }
+    drawNav();
+    clear(view);
+    ({ files: viewFiles, pcs: viewPCs, logins: viewLogins, password: viewPassword, search: viewSearch, stats: viewStats, backups: viewBackups, audit: viewAudit })[tab](view);
+  };
+  if (location.hash === "#logins") tab = "logins";
+  api("GET", "logins").then((j) => { const n = (j.logins || []).filter((l) => l.state === "pending").length; if (n !== loginsWaiting) { loginsWaiting = n; drawNav(); } }).catch(() => {});
   window.go = (t) => { tab = t; draw(); };
   $app.append(el("header", {}, el("h1", { text: "MCP gateway" }), nav, el("span", { class: "sp" }),
     el("button", { onclick: () => { if (!leave()) return; tab = "password"; draw(); }, text: "Сменить пароль" }),
@@ -522,6 +528,82 @@ function viewPassword(host) {
   box.style.maxWidth = "28rem";
   host.append(box);
   cur.focus();
+}
+
+// ---------- device logins ----------
+// Claude asks to sign in to a device; the password is typed here and goes only to the gateway.
+let loginTick = null, loginsWaiting = 0;
+const loginWaits = (s) => s === "pending" || s === "failed" || s === "dropped";
+const loginState = { pending: "ждёт входа", failed: "не удалось — можно повторить", dropped: "соединение потеряно — войдите снова",
+  active: "активна", denied: "отклонён", closed: "завершена", expired: "истёк" };
+function loginTitle(l) {
+  if (l.kind === "ssh") return "SSH · " + l.user + "@" + l.target + (l.elevate ? " · " + l.elevate : "") + (l.otp ? " · код" : "");
+  return "Веб · " + l.target + " · " + l.auth + (l.user ? " · " + l.user : "");
+}
+function viewLogins(host) {
+  const box = el("div"), note = el("div");
+  host.append(el("div", { class: "card" }, el("h3", { text: "Входы на устройства" }),
+    el("div", { class: "mut", text: "Здесь Claude просит войти на устройство. Пароль вводите только на этой странице: шлюз входит сам, Claude пароль не видит. Сессия живёт в памяти шлюза и закрывается по сроку или кнопкой." }), note, box));
+  let sig = "";
+  const busy = () => [...box.querySelectorAll("input")].some((i) => i.value !== "" && i.type !== "text") || box.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  async function load(force) {
+    let j;
+    try { j = await api("GET", "logins"); } catch (e) { flash(note, e.message, true); return; }
+    const ls = j.logins || [];
+    loginsWaiting = ls.filter((l) => l.state === "pending").length;
+    const s = JSON.stringify(ls.map((l) => [l.id, l.state, l.tries, l.note]));
+    if (!force && (s === sig || busy())) return;
+    sig = s;
+    clear(box);
+    if (!ls.length) { box.append(el("div", { class: "mut", text: "Запросов нет." })); return; }
+    for (const l of ls) box.append(loginCard(l, () => load(true), note));
+  }
+  load(true);
+  loginTick = setInterval(() => load(false), 5000);
+}
+function loginCard(l, reload, note) {
+  const c = el("div", { class: "card" });
+  const head = el("div", { class: "row" }, el("b", { text: loginTitle(l) }), el("span", { class: "sp" }),
+    el("span", { class: l.state === "active" ? "ok" : l.state === "failed" || l.state === "dropped" ? "bad" : "mut", text: loginState[l.state] || l.state }));
+  c.append(head, el("div", { text: "Зачем: " + l.reason }));
+  const when = l.state === "active" ? "до " + fmtT(l.expires) : "создан " + fmtT(l.created) + ", сессия " + l.minutes + " мин";
+  c.append(el("div", { class: "mut", text: when + (l.note ? " · " + l.note : "") }));
+  const msg = el("div");
+  if (loginWaits(l.state)) {
+    const tokenOnly = l.auth === "bearer" || l.auth === "header";
+    const user = el("input", { type: "text", value: l.user || "", placeholder: "логин", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+    const pass = el("input", { type: "password", autocomplete: "off", placeholder: tokenOnly ? "токен / ключ API" : "пароль" });
+    const elev = l.elevate ? el("input", { type: "password", autocomplete: "off", placeholder: l.elevate === "su" ? "пароль root" : "пароль sudo (если отличается)" }) : null;
+    const otp = l.otp ? el("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "одноразовый код" }) : null;
+    const fields = [tokenOnly ? null : user, pass, elev, otp].filter(Boolean);
+    for (const i of fields) { i.style.width = "100%"; i.style.margin = ".25rem 0"; }
+    const btn = el("button", { class: "pri", text: "Войти" });
+    const go = async () => {
+      btn.disabled = true; btn.textContent = "Вхожу…";
+      try {
+        const r = await api("POST", "logins", { op: "approve", id: l.id, user: user.value, pass: pass.value, elev: elev ? elev.value : "", otp: otp ? otp.value : "" });
+        for (const i of fields) if (i !== user) i.value = "";
+        flash(note, "Вход выполнен: " + r.message);
+        reload();
+      } catch (e) {
+        pass.value = ""; if (otp) otp.value = "";
+        clear(msg).append(el("div", { class: "msg err", text: e.message }));
+        btn.disabled = false; btn.textContent = "Войти";
+      }
+    };
+    for (const i of fields) i.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    btn.addEventListener("click", go);
+    const deny = el("button", { class: "dng", text: "Отклонить", onclick: async () => {
+      try { await api("POST", "logins", { op: "deny", id: l.id }); reload(); } catch (e) { clear(msg).append(el("div", { class: "msg err", text: e.message })); }
+    } });
+    c.append(...fields, el("div", { class: "row" }, btn, deny), msg);
+    if (l.kind === "web" && l.login_url && l.login_url !== l.target) c.append(el("div", { class: "mut", text: "Страница входа: " + l.login_url }));
+  } else if (l.state === "active") {
+    c.append(el("div", { class: "row" }, el("button", { class: "dng", text: "Завершить", onclick: async () => {
+      try { await api("POST", "logins", { op: "close", id: l.id }); reload(); } catch (e) { clear(msg).append(el("div", { class: "msg err", text: e.message })); }
+    } })), msg);
+  }
+  return c;
 }
 
 // ---------- boot ----------

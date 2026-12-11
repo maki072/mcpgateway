@@ -27,6 +27,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "desk-pipe" { // the test binary doubles as ssh's ProxyCommand
 		os.Exit(runDeskPipe(os.Args[2:]))
 	}
+	if sock := os.Getenv("MCPGW_ASKPASS"); sock != "" { // ... and ssh's SSH_ASKPASS (login_test.go)
+		os.Exit(runAskpass(sock, os.Args[1:]))
+	}
 	os.Exit(m.Run())
 }
 
