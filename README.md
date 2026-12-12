@@ -44,8 +44,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.6.1:
-`d9882edd67a89919edeba6e6dc2df0a2a54b989e31713204f87100dc555bc7ad`
+Expected SHA-256 for v0.6.2:
+`144688b906059b54defc82cebb194f10bcf9c0cfacf2ed6343b330a8d4c80366`
 
 ## Test
 
@@ -157,6 +157,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.6.2
+- Web UI: no more automatic sign-out after 15–30 minutes of inactivity (4–8 hours at most). A session now lasts 30 days, until «Выйти», a passphrase change or a gateway restart; sessions from outside the trusted networks stay bound to the client address.
 
 ### v0.6.1
 - `login kind=ssh` also connects to devices with old SSH firmware (switches, routers): `ssh-rsa` host keys, SHA-1 key exchange and MAC, CBC ciphers are allowed in addition to the modern ones, which stay preferred. Only for device logins; the gateway's own hosts are unchanged.

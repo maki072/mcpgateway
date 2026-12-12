@@ -24,27 +24,16 @@ import (
 //go:embed ui.html
 var uiHTML string
 
-const (
-	uiIdle       = 30 * time.Minute
-	uiMax        = 8 * time.Hour
-	uiIdleRemote = 15 * time.Minute // sessions of non-trusted sources are shorter and bound to the client address
-	uiMaxRemote  = 4 * time.Hour
-)
+// uiTTL: no automatic sign-out while the gateway runs (the owner asked for it); "Выйти" or a passphrase change ends a session.
+const uiTTL = 30 * 24 * time.Hour
 
 type uiSession struct {
 	csrf    string
 	created time.Time
-	last    time.Time
-	ipk     string // client key for remote sessions, "" for trusted ones
+	ipk     string // remote sessions are bound to the client address; "" for trusted ones
 }
 
-func (ss *uiSession) expired(now time.Time) bool {
-	idle, max := uiIdle, uiMax
-	if ss.ipk != "" {
-		idle, max = uiIdleRemote, uiMaxRemote
-	}
-	return now.Sub(ss.last) > idle || now.Sub(ss.created) > max
-}
+func (ss *uiSession) expired(now time.Time) bool { return now.Sub(ss.created) > uiTTL }
 
 type uiSessions struct {
 	mu sync.Mutex
@@ -62,11 +51,11 @@ func (s *uiSessions) create(ipk string) (string, *uiSession) {
 			delete(s.m, k)
 		}
 	}
-	if len(s.m) >= 5 { // a single operator: drop everything older rather than grow
+	if len(s.m) >= 20 { // a single operator: drop everything older rather than grow
 		s.m = map[string]*uiSession{}
 	}
 	tok := randToken(32)
-	ss := &uiSession{csrf: randToken(24), created: now, last: now, ipk: ipk}
+	ss := &uiSession{csrf: randToken(24), created: now, ipk: ipk}
 	s.m[sha(tok)] = ss
 	return tok, ss
 }
@@ -86,7 +75,6 @@ func (s *uiSessions) get(tok, ipk string) *uiSession {
 		delete(s.m, sha(tok))
 		return nil
 	}
-	ss.last = now
 	return ss
 }
 
@@ -197,7 +185,7 @@ func (a *App) uiLogin(w http.ResponseWriter, r *http.Request) {
 		ipk = ipKey(ip)
 	}
 	tok, ss := a.sess.create(ipk)
-	http.SetCookie(w, &http.Cookie{Name: uiCookie, Value: tok, Path: "/ui/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: int((map[bool]time.Duration{true: uiMaxRemote, false: uiMax})[ipk != ""].Seconds())})
+	http.SetCookie(w, &http.Cookie{Name: uiCookie, Value: tok, Path: "/ui/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: int(uiTTL.Seconds())})
 	writeJSON(w, 200, map[string]any{"authed": true, "csrf": ss.csrf})
 }
 
