@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.6.3"
+const version = "0.6.4"
 
 // HostCfg describes one SSH target. RO credentials are used for mode=read,
 // RW credentials only for mode=write (and uploads).
@@ -229,12 +229,21 @@ type App struct {
 	desk        *deskHub
 }
 
-func main() {
-	if sock := os.Getenv("MCPGW_ASKPASS"); sock != "" { // ssh runs us as SSH_ASKPASS during a device login
-		os.Exit(runAskpass(sock, os.Args[1:]))
+// runHelper runs the gateway as a helper of its own ssh: the ProxyCommand of PC connections, or SSH_ASKPASS of a
+// device login. desk-pipe comes first: in a login through a PC the ProxyCommand inherits MCPGW_ASKPASS from ssh.
+func runHelper(args []string) (int, bool) {
+	if len(args) > 0 && args[0] == "desk-pipe" {
+		return runDeskPipe(args[1:]), true
 	}
-	if len(os.Args) > 1 && os.Args[1] == "desk-pipe" {
-		os.Exit(runDeskPipe(os.Args[2:]))
+	if sock := os.Getenv("MCPGW_ASKPASS"); sock != "" {
+		return runAskpass(sock, args), true
+	}
+	return 0, false
+}
+
+func main() {
+	if code, ok := runHelper(os.Args[1:]); ok {
+		os.Exit(code)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "setup" {
 		os.Exit(runSetup(os.Args[2:]))

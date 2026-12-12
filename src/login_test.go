@@ -373,3 +373,13 @@ func TestSSHErrorKeepsReason(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// In a login through a PC ssh's ProxyCommand inherits MCPGW_ASKPASS; it must still be the pipe, not the askpass helper.
+func TestDeskPipeWithAskpassEnv(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "desk-pipe")
+	cmd.Env = append(os.Environ(), "MCPGW_ASKPASS=/nonexistent")
+	out, _ := cmd.CombinedOutput()
+	if !strings.Contains(string(out), "usage: mcpgw desk-pipe") {
+		t.Errorf("desk-pipe was taken for askpass: %q", out)
+	}
+}
