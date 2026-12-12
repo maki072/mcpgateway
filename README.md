@@ -44,8 +44,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.6.0:
-`bd788e34f5ad47081edb39f0d1d4a2d2631467d747278c874b12b5a1e144697e`
+Expected SHA-256 for v0.6.1:
+`d9882edd67a89919edeba6e6dc2df0a2a54b989e31713204f87100dc555bc7ad`
 
 ## Test
 
@@ -157,6 +157,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.6.1
+- `login kind=ssh` also connects to devices with old SSH firmware (switches, routers): `ssh-rsa` host keys, SHA-1 key exchange and MAC, CBC ciphers are allowed in addition to the modern ones, which stay preferred. Only for device logins; the gateway's own hosts are unchanged.
 
 ### v0.6.0
 - Device logins through a PC: `login op=request ... via=pc-<id>` reaches a device on that PC's local network (router, NAS, printer) through its mcp016desk agent, by SSH or web. The agent connects only to private addresses (RFC 1918, CGNAT, link-local, IPv6 ULA), never to the internet or the PC itself; pausing access in the window stops it; the window shows «оператор вошёл на устройство в вашей сети: <адрес>». Host keys are kept per PC (LAN addresses repeat across sites). Needs `mcpwin` 0.2.6 (`rd op=update`).

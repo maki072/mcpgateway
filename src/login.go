@@ -562,6 +562,12 @@ func (a *App) dlSSHBase(d *devLogin) []string {
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
 		"-o", "ConnectTimeout=10",
+		// devices that take a password are often old (switch and router firmware): allow their algorithms
+		// on top of the modern defaults, which are still preferred
+		"-o", "HostKeyAlgorithms=+ssh-rsa",
+		"-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1",
+		"-o", "Ciphers=+aes128-cbc,aes256-cbc,3des-cbc",
+		"-o", "MACs=+hmac-sha1",
 		"-p", strconv.Itoa(d.port), "-l", d.User}
 	if d.viaID > 0 { // through the PC's agent; LAN addresses repeat across sites, so the host key is kept per PC
 		exe, _ := os.Executable()
