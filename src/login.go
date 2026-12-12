@@ -90,8 +90,10 @@ type devLogin struct {
 	pass, elev, otp string
 	addr            string // ssh: resolved IP
 	port            int
-	viaID           int    // >0: connect through the agent of pc-<viaID>
-	dir             string // ssh: private temp dir with the control and askpass sockets
+	viaID           int       // >0: connect through the agent of pc-<viaID>
+	dir             string    // ssh: private temp dir with the control and askpass sockets
+	shell           *devShell // set when the device runs commands only in one interactive shell (devshell.go)
+	useShell        bool
 	master          *exec.Cmd
 	done            chan struct{} // closed when the master exits
 	origin          string        // web: scheme://host[:port]
@@ -674,7 +676,11 @@ func (a *App) dlSSHStart(d *devLogin) error {
 	if err != nil {
 		return err
 	}
-	args := append(a.dlSSHBase(d), "-N", "-o", "ControlMaster=yes", "-o", "ControlPersist=no",
+	mode := []string{"-N", "-o", "ControlMaster=yes", "-o", "ControlPersist=no"}
+	if d.useShell {
+		mode = []string{"-tt", "-o", "ControlMaster=no"}
+	}
+	args := append(append(a.dlSSHBase(d), mode...),
 		"-o", "BatchMode=no", "-o", "PubkeyAuthentication=no",
 		"-o", "PreferredAuthentications=keyboard-interactive,password", "-o", "NumberOfPasswordPrompts=1",
 		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", d.addr)
@@ -682,6 +688,17 @@ func (a *App) dlSSHStart(d *devLogin) error {
 	cmd.Env = append(cleanEnv(), "SSH_ASKPASS="+exe, "SSH_ASKPASS_REQUIRE=force", "DISPLAY=:0", "MCPGW_ASKPASS="+ap.path)
 	var se limitedBuf
 	cmd.Stderr = &se
+	var sh *devShell
+	if d.useShell {
+		cmd.Env = append(cmd.Env, "TERM=vt100")
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			return err
+		}
+		sh = &devShell{in: in}
+		cmd.Stdout = sh
+		_, _ = io.WriteString(in, "\r") // delivered once the shell is open: makes it print a prompt
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -700,8 +717,15 @@ func (a *App) dlSSHStart(d *devLogin) error {
 			<-done
 			return errors.New("устройство не ответило за 40 секунд")
 		case <-tick.C:
-			if _, err := os.Stat(sock); err == nil { // ssh opens the control socket only after authentication
-				d.master, d.done = cmd, done
+			ready := false
+			if sh != nil { // the device prints only after authentication
+				out, silent := sh.peek()
+				ready = len(out) > 0 && silent > 1500*time.Millisecond
+			} else if _, err := os.Stat(sock); err == nil { // ssh opens the control socket only after authentication
+				ready = true
+			}
+			if ready {
+				d.master, d.done, d.shell = cmd, done, sh
 				return nil
 			}
 		}
@@ -822,7 +846,12 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 	}
 	elevate, elev := d.Elevate, d.elev
 	args := append(a.dlSSHBase(d), "-o", "ControlMaster=no", "-o", "BatchMode=yes")
+	shell, done := d.shell, d.done
+	useShell := d.useShell
 	d.mu.Unlock()
+	if useShell {
+		return a.dlShellExec(ctx, d, shell, done, x, ea, remote, filters)
+	}
 	stdin, tty := x.Stdin, false
 	if x.AsRoot {
 		switch elevate {
@@ -871,6 +900,12 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 	if tty {
 		out = dlStripPty(out)
 	}
+	if strings.Contains(se.String(), "Session open refused by peer") {
+		if err := a.dlToShell(d); err != nil {
+			return "", err
+		}
+		return a.dlExec(ctx, x)
+	}
 	d.mu.Lock()
 	out, serr := d.mask(out), strings.TrimSpace(d.mask(se.String()))
 	d.mu.Unlock()
@@ -890,6 +925,67 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 		res += "\n--- stderr ---\n" + serr
 	}
 	return res, nil
+}
+
+// dlToShell signs in again with the stored password, this time keeping one interactive shell.
+func (a *App) dlToShell(d *devLogin) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.useShell {
+		return nil
+	}
+	if d.OTP || d.pass == "" {
+		return errors.New("the device runs no separate commands and signing in again needs a one-time code: not supported")
+	}
+	d.useShell = true
+	if err := a.dlSSHStart(d); err != nil {
+		return errors.New("the device runs commands only in a shell, and signing in again failed: " + d.mask(err.Error()))
+	}
+	return nil
+}
+
+// dlShellExec types the command into the login's shell.
+func (a *App) dlShellExec(ctx context.Context, d *devLogin, sh *devShell, done <-chan struct{}, x loginArgs, ea execArgs, line string, filters []lineFilter) (string, error) {
+	if x.AsRoot || x.Stdin != "" {
+		return "", errors.New("this device takes commands in its shell only: as_root and stdin are not supported")
+	}
+	if strings.ContainsFunc(line, func(r rune) bool { return r < 32 && r != '\t' }) {
+		return "", errors.New("one command line per call for this device (no newlines or control characters)")
+	}
+	to := x.TimeoutSec
+	if to <= 0 {
+		to = defTimeout
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Duration(min(to, maxTimeout))*time.Second)
+	defer cancel()
+	out, prompt, note, err := sh.run(cctx, line, done)
+	if err != nil {
+		return "", err
+	}
+	if x.Mode == "read" && strings.Contains(prompt, "(config") { // do not leave a read call in configuration mode
+		if _, p, _, err := sh.run(cctx, "end", done); err == nil {
+			prompt = p
+		}
+	}
+	d.mu.Lock()
+	out = d.mask(out)
+	d.mu.Unlock()
+	raw, err := applyFilters(out, filters)
+	if err != nil {
+		return "", err
+	}
+	stdout, err := shapeOutput(raw, ea)
+	if err != nil {
+		return "", err
+	}
+	res := "shell (no exit code)"
+	if prompt != "" {
+		res += ", prompt " + prompt
+	}
+	if note != "" {
+		res += "; " + note
+	}
+	return res + "\n" + stdout, nil
 }
 
 // ---- web ----

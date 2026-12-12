@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.6.4"
+const version = "0.6.5"
 
 // HostCfg describes one SSH target. RO credentials are used for mode=read,
 // RW credentials only for mode=write (and uploads).

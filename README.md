@@ -44,8 +44,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.6.4:
-`868041bd50659d00620769f1b7ee9cb5eb960f819f9f291723f8543726b4e0d6`
+Expected SHA-256 for v0.6.5:
+`aea3f64458057ac69f95145d4c63c587385bf627dcd6bfc9ee4b01880e18034f`
 
 ## Test
 
@@ -157,6 +157,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.6.5
+- Device logins work with switch and router firmware that refuses a command on an open connection (`Session open refused by peer`): the gateway signs in again and keeps one interactive shell, typing commands into it (pager answered, echo and prompt removed; the result shows the prompt instead of an exit code; no `as_root`/`stdin` there).
 
 ### v0.6.4
 - Fixed: `login kind=ssh` through a PC (`via=pc-<id>`) never connected («Connection closed by UNKNOWN port 65535»): ssh's ProxyCommand inherited the askpass variable and ran as the password helper instead of the pipe.
