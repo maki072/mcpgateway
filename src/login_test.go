@@ -366,3 +366,10 @@ func TestLoginVia(t *testing.T) {
 		t.Errorf("via without desk: %v", err)
 	}
 }
+
+func TestSSHErrorKeepsReason(t *testing.T) {
+	got := dlSSHError("Warning: Permanently added 'x' (RSA) to the list of known hosts.\nmcpdesk: pc-41194: устройство не отвечает\nConnection closed by UNKNOWN port 65535\n").Error()
+	if !strings.Contains(got, "устройство не отвечает") || !strings.Contains(got, "UNKNOWN port") || strings.Contains(got, "Permanently") {
+		t.Errorf("got %q", got)
+	}
+}

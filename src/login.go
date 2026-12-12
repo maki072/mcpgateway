@@ -13,6 +13,7 @@ import (
 	"hash"
 	"html"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -692,6 +693,7 @@ func (a *App) dlSSHStart(d *devLogin) error {
 	for {
 		select {
 		case <-done:
+			log.Printf("device login %s (%s) failed: %s", d.ID, d.describe(), d.mask(maskSecrets(clip(strings.TrimSpace(se.String()), 2000))))
 			return dlSSHError(se.String())
 		case <-limit:
 			_ = cmd.Process.Kill()
@@ -718,13 +720,18 @@ func dlSSHError(stderr string) error {
 	case strings.Contains(s, "timed out") || strings.Contains(s, "No route") || strings.Contains(s, "unreachable"):
 		return errors.New("устройство недоступно по сети")
 	}
-	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
-		s = s[i+1:]
+	// the last line alone is often only "Connection closed by UNKNOWN port 65535": keep the reason before it
+	var keep []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "Warning: Permanently added") {
+			keep = append(keep, l)
+		}
 	}
+	s = strings.Join(keep[max(0, len(keep)-3):], "; ")
 	if s == "" {
 		s = "ssh завершился без сообщения"
 	}
-	return errors.New("ошибка входа: " + clip(s, 200))
+	return errors.New("ошибка входа: " + clip(s, 400))
 }
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

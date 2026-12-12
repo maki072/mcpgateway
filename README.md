@@ -44,8 +44,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.6.2:
-`144688b906059b54defc82cebb194f10bcf9c0cfacf2ed6343b330a8d4c80366`
+Expected SHA-256 for v0.6.3:
+`de8efaa480d9316c1f23ac432ecf7ba0880f1742cff97bfd3678072818860de5`
 
 ## Test
 
@@ -157,6 +157,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.6.3
+- A failed `login kind=ssh` says why: the last lines of ssh's output (for a login through a PC this includes the agent's reason) instead of only «Connection closed by UNKNOWN port 65535»; the full output goes to the gateway journal, with secrets masked.
 
 ### v0.6.2
 - Web UI: no more automatic sign-out after 15–30 minutes of inactivity (4–8 hours at most). A session now lasts 30 days, until «Выйти», a passphrase change or a gateway restart; sessions from outside the trusted networks stay bound to the client address.
