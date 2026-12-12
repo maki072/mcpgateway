@@ -17,6 +17,7 @@ The gateway gives the assistant five tools, a searchable knowledge base about yo
 - **Device logins (`login`)** – for a device that only takes a password. The assistant files a request (`op=request`), the user types the password on the gateway's web UI (tab «Входы», works from a phone), and the gateway signs in by itself; the assistant only gets the session id and works through `op=exec` (SSH) or `op=http` (web). Passwords stay in the gateway's memory for the session (default 30 min, at most 8 h), are never logged or returned and are masked in output; nothing is installed on the device.
   - SSH: password or keyboard-interactive, with a one-time code if the device asks (`otp`); one master connection carries all commands; `sudo` or `su` on demand (`elevate`, then `as_root`); a dropped connection is re-opened with the stored password (not after a one-time code). Host keys are trusted on first use (`devlogin_known_hosts` next to the state file).
   - Web: `basic`, `digest`, `bearer` (token), `header` (API key in a named header), `form` (an HTML login form; hidden fields such as CSRF tokens and pre-login cookies are carried over) and `json` (an API login; cookies, or a token from `token_path` sent as `Authorization: Bearer` or in `header_name`). Requests go only to the login's origin; non-GET needs `mode=write`.
+  - Through a PC (`via=pc-<id>`): devices on the LAN of a remote-help PC, relayed by its agent (private addresses only; `mcpwin` 0.2.6+).
   - Not covered: logins that hash the password in the page's JavaScript (use the device's API instead), CAPTCHAs, telnet and serial consoles.
 - **Status (`status`)** – gateway state and a compact, filterable audit log.
 - **OAuth 2.1** (dynamic client registration, PKCE) for MCP clients, a web UI, and Cloudflare Turnstile on remote login.
@@ -43,8 +44,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.5.0:
-`857ede3b66f3c761a1da17ebdaca155576f99f04875c5d638bb934fae9034c29`
+Expected SHA-256 for v0.6.0:
+`bd788e34f5ad47081edb39f0d1d4a2d2631467d747278c874b12b5a1e144697e`
 
 ## Test
 
@@ -156,6 +157,10 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
 
 ## Changelog
+
+### v0.6.0
+- Device logins through a PC: `login op=request ... via=pc-<id>` reaches a device on that PC's local network (router, NAS, printer) through its mcp016desk agent, by SSH or web. The agent connects only to private addresses (RFC 1918, CGNAT, link-local, IPv6 ULA), never to the internet or the PC itself; pausing access in the window stops it; the window shows «оператор вошёл на устройство в вашей сети: <адрес>». Host keys are kept per PC (LAN addresses repeat across sites). Needs `mcpwin` 0.2.6 (`rd op=update`).
+- `mcpwin` v0.2.6: relays those connections.
 
 ### v0.4.2
 - Secret masking no longer hides values of settings that only name a secret (`password-authentication: yes-if-no-key`, `true`, `required`, …); real values are still masked.

@@ -543,7 +543,84 @@ func (h *deskHub) handleStream(w http.ResponseWriter, r *http.Request) {
 }
 
 // openStream asks an online agent for a new stream (an SSH connection to splice).
-func (h *deskHub) openStream(id int) (net.Conn, error) {
+func (h *deskHub) openStream(id int) (net.Conn, error) { return h.openStreamTo(id, "") }
+
+// relayMinVer is the first mcpwin that relays to devices on the PC's network; older agents
+// would answer a relay request with their own SSH server.
+const relayMinVer = "0.2.6"
+
+// relayReady says whether pc-<id> can relay a device login.
+func (h *deskHub) relayReady(id int) error {
+	h.mu.Lock()
+	ag, lv := h.agents[id], h.live[id]
+	h.mu.Unlock()
+	switch {
+	case ag == nil:
+		return fmt.Errorf("pc-%05d is not registered", id)
+	case lv == nil:
+		return fmt.Errorf("pc-%05d is offline", id)
+	case verLess(ag.Ver, relayMinVer):
+		return fmt.Errorf("pc-%05d runs mcpwin %s; logins through a PC need %s or newer (rd op=update)", id, ag.Ver, relayMinVer)
+	}
+	return nil
+}
+
+// verLess compares dotted versions numerically ("0.2.10" > "0.2.9").
+func verLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < max(len(pa), len(pb)); i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// bufConn is a stream whose first line was already read.
+type bufConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// openRelay asks pc-<id> for a TCP connection to target (host:port on the PC's network). The agent
+// answers "OK" or "ERR <reason>" on the stream before the device's bytes.
+func (h *deskHub) openRelay(ctx context.Context, id int, target string) (net.Conn, error) {
+	if err := h.relayReady(id); err != nil {
+		return nil, err
+	}
+	s, err := h.openStreamTo(id, target)
+	if err != nil {
+		return nil, err
+	}
+	dl := time.Now().Add(25 * time.Second)
+	if t, ok := ctx.Deadline(); ok && t.Before(dl) {
+		dl = t
+	}
+	_ = s.SetReadDeadline(dl)
+	br := bufio.NewReader(s)
+	line, err := br.ReadString('\n')
+	_ = s.SetReadDeadline(time.Time{})
+	if err != nil {
+		s.Close()
+		return nil, fmt.Errorf("pc-%05d did not answer the relay request", id)
+	}
+	if line = strings.TrimSpace(line); line != "OK" {
+		s.Close()
+		return nil, fmt.Errorf("pc-%05d: %s", id, clip(strings.TrimPrefix(line, "ERR "), 200))
+	}
+	return &bufConn{Conn: s, r: br}, nil
+}
+
+func (h *deskHub) openStreamTo(id int, dial string) (net.Conn, error) {
 	h.mu.Lock()
 	lv := h.live[id]
 	if lv == nil {
@@ -573,7 +650,7 @@ func (h *deskHub) openStream(id int) (net.Conn, error) {
 		h.mu.Unlock()
 	}()
 	select {
-	case lv.out <- map[string]string{"t": "open", "tok": tok}:
+	case lv.out <- deskOpenMsg(tok, dial):
 	case <-time.After(5 * time.Second):
 		return nil, errors.New("agent link is busy")
 	}
@@ -621,12 +698,24 @@ func (h *deskHub) pipeConn(c net.Conn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
-	id, err := strconv.Atoi(strings.TrimSpace(line))
+	f := strings.Fields(line) // "<id>" = the PC's own SSH server, "<id> <host:port>" = a device on its network
+	if len(f) < 1 || len(f) > 2 {
+		io.WriteString(c, "ERR bad request\n")
+		return
+	}
+	id, err := strconv.Atoi(f[0])
 	if err != nil {
 		io.WriteString(c, "ERR bad id\n")
 		return
 	}
-	s, err := h.openStream(id)
+	var s net.Conn
+	if len(f) == 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		s, err = h.openRelay(ctx, id, f[1])
+		cancel()
+	} else {
+		s, err = h.openStream(id)
+	}
 	if err != nil {
 		io.WriteString(c, "ERR "+err.Error()+"\n")
 		return
@@ -641,19 +730,28 @@ func (h *deskHub) pipeConn(c net.Conn) {
 	<-done
 }
 
-// runDeskPipe is ssh's ProxyCommand: mcpgw desk-pipe <socket> <id>.
+func deskOpenMsg(tok, dial string) map[string]string {
+	m := map[string]string{"t": "open", "tok": tok}
+	if dial != "" {
+		m["dial"] = dial
+	}
+	return m
+}
+
+// runDeskPipe is ssh's ProxyCommand: mcpgw desk-pipe <socket> <id> [<host:port> on the PC's network].
 func runDeskPipe(args []string) int {
-	if len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: mcpgw desk-pipe <socket> <id>")
+	if len(args) != 2 && len(args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: mcpgw desk-pipe <socket> <id> [host:port]")
 		return 2
 	}
+	req := strings.Join(args[1:], " ")
 	c, err := net.Dial("unix", args[0])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mcpgw desk-pipe:", err)
 		return 1
 	}
 	defer c.Close()
-	if _, err := io.WriteString(c, args[1]+"\n"); err != nil {
+	if _, err := io.WriteString(c, req+"\n"); err != nil {
 		return 1
 	}
 	br := bufio.NewReader(c)

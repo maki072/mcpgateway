@@ -598,6 +598,7 @@ function loginCard(l, reload, note) {
     } });
     c.append(...fields, el("div", { class: "row" }, btn, deny), msg);
     if (l.kind === "web" && l.login_url && l.login_url !== l.target) c.append(el("div", { class: "mut", text: "Страница входа: " + l.login_url }));
+    if (l.via) c.append(el("div", { class: "mut", text: "Через компьютер " + l.via + " (его локальная сеть)" }));
   } else if (l.state === "active") {
     c.append(el("div", { class: "row" }, el("button", { class: "dng", text: "Завершить", onclick: async () => {
       try { await api("POST", "logins", { op: "close", id: l.id }); reload(); } catch (e) { clear(msg).append(el("div", { class: "msg err", text: e.message })); }

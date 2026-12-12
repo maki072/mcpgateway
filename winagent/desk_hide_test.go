@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"net"
 	"strings"
 	"testing"
 )
@@ -26,5 +27,14 @@ func TestHideBuild(t *testing.T) {
 	c2, _ := parseDeskConf([]byte(js))
 	if c2.Name != "secret" || c2.wrapHost(" ") != " gw.example:443" {
 		t.Fatalf("%+v", c2)
+	}
+}
+
+func TestRelayAllowed(t *testing.T) {
+	for s, ok := range map[string]bool{"192.168.1.1": true, "10.2.3.4": true, "100.64.1.1": true, "169.254.1.1": true, "fd00::1": true,
+		"127.0.0.1": false, "8.8.8.8": false, "::1": false, "224.0.0.1": false, "0.0.0.0": false} {
+		if relayAllowed(net.ParseIP(s)) != ok {
+			t.Errorf("relayAllowed(%s)", s)
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -204,6 +205,7 @@ type ctrlMsg struct {
 	Tok   string `json:"tok,omitempty"`
 	Msg   string `json:"msg,omitempty"`
 	Note  string `json:"note,omitempty"`
+	Dial  string `json:"dial,omitempty"` // open: host:port of a device on this PC's network to relay to
 }
 
 type helloMsg struct {
@@ -469,7 +471,11 @@ func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
 				default:
 				}
 			case "open":
-				go d.openStream(ctx, m.Tok)
+				if m.Dial != "" {
+					go d.openRelay(ctx, m.Tok, m.Dial)
+				} else {
+					go d.openStream(ctx, m.Tok)
+				}
 			case "bye":
 				if m.Msg == "forgotten" {
 					d.addLog("warn", "оператор удалил этот компьютер из списка")
@@ -510,6 +516,96 @@ func (d *Desk) openStream(ctx context.Context, tok string) {
 		d.mu.Unlock()
 	}()
 	d.srv.handleConn(ctx, ws, "gateway")
+}
+
+// relaySeen: when each relay target was last announced in the window.
+var relaySeen sync.Map
+
+// relayAllowed: a device login through this PC may reach only its local networks, never the internet or the PC itself.
+func relayAllowed(ip net.IP) bool {
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip)
+}
+
+// relayDial resolves target on this PC's network and connects to the first allowed address.
+func relayDial(ctx context.Context, target string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil {
+		return nil, errors.New("неверный адрес")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return nil, errors.New("имя не найдено в сети этого компьютера")
+	}
+	for _, ip := range ips {
+		if relayAllowed(ip) {
+			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+			if err != nil {
+				return nil, errors.New("устройство не отвечает: " + ip.String() + ":" + port)
+			}
+			return c, nil
+		}
+	}
+	return nil, errors.New("разрешены только адреса локальной сети: " + ips[0].String())
+}
+
+// openRelay connects the gateway to a device on this PC's network (a login by password that the operator
+// asked for): the answer line "OK" or "ERR <reason>" first, then the device's TCP stream.
+func (d *Desk) openRelay(ctx context.Context, tok, target string) {
+	d.mu.Lock()
+	paused := d.st.Paused
+	d.mu.Unlock()
+	if tok == "" || len(tok) > 128 || len(target) > 300 {
+		return
+	}
+	var dev net.Conn
+	var derr error
+	if paused {
+		derr = errors.New("доступ приостановлен пользователем")
+	} else {
+		dev, derr = relayDial(ctx, target)
+	}
+	ws, err := d.conf.dialGateway(ctx, "/agent/stream", map[string]string{"X-Desk-Token": tok})
+	if err != nil {
+		if dev != nil {
+			dev.Close()
+		}
+		d.addLog("warn", "не удалось открыть сеанс: "+friendlyLinkErr(err))
+		return
+	}
+	defer ws.Close()
+	if derr != nil {
+		_, _ = ws.Write([]byte("ERR " + derr.Error() + "\n"))
+		d.addLog("warn", "вход на устройство "+target+" не удался: "+derr.Error())
+		return
+	}
+	defer dev.Close()
+	d.mu.Lock()
+	d.streams[ws] = struct{}{}
+	d.streams[dev] = struct{}{}
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.streams, ws)
+		delete(d.streams, dev)
+		d.mu.Unlock()
+	}()
+	if _, err := ws.Write([]byte("OK\n")); err != nil {
+		return
+	}
+	if t, ok := relaySeen.Load(target); !ok || time.Since(t.(time.Time)) > 10*time.Minute { // web logins open a connection per request
+		d.addLog("info", "оператор вошёл на устройство в вашей сети: "+target)
+	}
+	relaySeen.Store(target, time.Now())
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(dev, ws); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(ws, dev); done <- struct{}{} }()
+	<-done
 }
 
 func (d *Desk) setPaused(p bool) {

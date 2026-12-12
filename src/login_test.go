@@ -343,3 +343,26 @@ func TestLoginToolListed(t *testing.T) {
 	}
 	t.Fatal("login tool missing")
 }
+
+func TestLoginVia(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		less bool
+	}{{"0.2.5", "0.2.6", true}, {"0.2.10", "0.2.6", false}, {"0.2.6", "0.2.6", false}, {"", "0.2.6", true}} {
+		if verLess(c.a, c.b) != c.less {
+			t.Errorf("verLess(%q,%q)", c.a, c.b)
+		}
+	}
+	for h, ok := range map[string]bool{"192.168.1.1": true, "router.lan": true, "fe80::1": true, "a;rm": false, "$(id)": false, "-oProxy": false, "a b": false} {
+		if dlViaHostRe.MatchString(h) != ok {
+			t.Errorf("dlViaHostRe %q", h)
+		}
+	}
+	if m := deskOpenMsg("t", "10.0.0.1:22"); m["dial"] != "10.0.0.1:22" || len(deskOpenMsg("t", "")) != 2 {
+		t.Error("deskOpenMsg")
+	}
+	a := &App{cfg: &Config{}}
+	if _, err := a.dlRequest(context.Background(), loginArgs{Kind: "ssh", Target: "10.0.0.1", User: "u", Reason: "test via a PC", Via: "pc-12345"}); err == nil || !strings.Contains(err.Error(), "not enabled") {
+		t.Errorf("via without desk: %v", err)
+	}
+}

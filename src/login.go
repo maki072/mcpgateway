@@ -63,6 +63,7 @@ type dlInfo struct {
 	ID         string    `json:"id"`
 	Kind       string    `json:"kind"` // ssh | web
 	Target     string    `json:"target"`
+	Via        string    `json:"via,omitempty"` // pc-<id> whose agent relays the connection
 	User       string    `json:"user,omitempty"`
 	Reason     string    `json:"reason"`
 	Auth       string    `json:"auth,omitempty"` // web
@@ -88,6 +89,7 @@ type devLogin struct {
 	pass, elev, otp string
 	addr            string // ssh: resolved IP
 	port            int
+	viaID           int    // >0: connect through the agent of pc-<viaID>
 	dir             string // ssh: private temp dir with the control and askpass sockets
 	master          *exec.Cmd
 	done            chan struct{} // closed when the master exits
@@ -223,6 +225,7 @@ type loginArgs struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target"`
 	User   string `json:"user"`
+	Via    string `json:"via"` // pc-<id>: reach the device through that PC's agent
 	Reason string `json:"reason"`
 	// web
 	Auth        string `json:"auth"`
@@ -279,6 +282,13 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 	}
 	d := &devLogin{dlInfo: dlInfo{Kind: x.Kind, User: x.User, Reason: clip(strings.TrimSpace(x.Reason), 300),
 		Minutes: x.Minutes, State: "pending", Created: time.Now()}}
+	if x.Via != "" {
+		id, err := a.dlVia(x.Via)
+		if err != nil {
+			return "", err
+		}
+		d.viaID, d.Via = id, fmt.Sprintf("pc-%05d", id)
+	}
 	switch x.Kind {
 	case "ssh":
 		if x.Auth != "" || x.LoginURL != "" || x.TokenPath != "" || x.HeaderName != "" {
@@ -291,7 +301,7 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 			return "", errors.New(`elevate must be "sudo" or "su"`)
 		}
 		host, port := x.Target, 22
-		if h, ok := a.cfg.Hosts[x.Target]; ok {
+		if h, ok := a.cfg.Hosts[x.Target]; ok && d.viaID == 0 {
 			host, port = h.Addr, h.Port
 		} else if hh, pp, err := net.SplitHostPort(x.Target); err == nil {
 			host = hh
@@ -301,6 +311,13 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 		}
 		if !validHost(host) || strings.HasPrefix(host, "-") {
 			return "", errors.New("target: host alias, name or IP[:port]")
+		}
+		if d.viaID > 0 { // the PC resolves and checks the address on its own network
+			if !dlViaHostRe.MatchString(host) {
+				return "", errors.New("target with via: name or IP[:port] of a device on the PC's network")
+			}
+			d.Target, d.Elevate, d.OTP, d.addr, d.port = x.Target, x.Elevate, x.OTP, host, port
+			break
 		}
 		ip := net.ParseIP(host)
 		if ip == nil {
@@ -323,6 +340,9 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 		u, err := url.Parse(x.Target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !validHost(u.Hostname()) || u.User != nil {
 			return "", errors.New("target must be http(s)://host[:port]/ without credentials")
+		}
+		if d.viaID > 0 && !dlViaHostRe.MatchString(u.Hostname()) {
+			return "", errors.New("target with via: http(s)://name-or-IP[:port]/ of a device on the PC's network")
 		}
 		if !dlAuths[x.Auth] {
 			return "", errors.New("auth must be basic, digest, bearer, header, form or json")
@@ -372,18 +392,38 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 }
 
 func (d *dlInfo) describe() string {
+	via := ""
+	if d.Via != "" {
+		via = ", via " + d.Via
+	}
 	if d.Kind == "ssh" {
 		s := "ssh " + d.User + "@" + d.Target
 		if d.Elevate != "" {
 			s += ", " + d.Elevate
 		}
-		return s
+		return s + via
 	}
 	s := "web " + d.Target + ", " + d.Auth
 	if d.User != "" {
 		s += ", user " + d.User
 	}
-	return s
+	return s + via
+}
+
+// dlViaHostRe: a device name or IP for a login through a PC. It ends up in ssh's ProxyCommand (run by a shell),
+// so only characters that need no quoting.
+var dlViaHostRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$`)
+
+// dlVia checks "pc-<id>" (or the bare id) for a login through that PC's agent.
+func (a *App) dlVia(via string) (int, error) {
+	if a.desk == nil {
+		return 0, errors.New("via: remote help (desk) is not enabled on this gateway")
+	}
+	id, err := strconv.Atoi(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(via)), "pc-"))
+	if err != nil || id <= 0 {
+		return 0, errors.New("via: pc-<id>, e.g. pc-12345")
+	}
+	return id, a.desk.relayReady(id)
 }
 
 func dlLine(i dlInfo) string {
@@ -515,7 +555,7 @@ func (a *App) dlKnownHosts() string {
 }
 
 func (a *App) dlSSHBase(d *devLogin) []string {
-	return []string{"-F", "/dev/null",
+	args := []string{"-F", "/dev/null",
 		"-o", "ControlPath=" + filepath.Join(d.dir, "c"),
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "UserKnownHostsFile=" + a.dlKnownHosts(),
@@ -523,6 +563,14 @@ func (a *App) dlSSHBase(d *devLogin) []string {
 		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
 		"-o", "ConnectTimeout=10",
 		"-p", strconv.Itoa(d.port), "-l", d.User}
+	if d.viaID > 0 { // through the PC's agent; LAN addresses repeat across sites, so the host key is kept per PC
+		exe, _ := os.Executable()
+		target := net.JoinHostPort(d.addr, strconv.Itoa(d.port))
+		args = append(args, "-o", "CheckHostIP=no",
+			"-o", fmt.Sprintf("HostKeyAlias=pc-%05d/%s", d.viaID, target),
+			"-o", fmt.Sprintf("ProxyCommand=%s desk-pipe %s %05d %s", filepath.ToSlash(exe), filepath.ToSlash(a.cfg.Desk.Socket), d.viaID, target))
+	}
+	return args
 }
 
 func dlOTPPrompt(p string) bool {
@@ -898,7 +946,10 @@ func (d *devLogin) digestHeader(method, uri string) string {
 
 func (a *App) dlClient(d *devLogin, to time.Duration, follow bool) *http.Client {
 	dial := a.dialer(to).DialContext
-	if dlTestDial != nil {
+	if d.viaID > 0 {
+		id := d.viaID
+		dial = func(ctx context.Context, _, addr string) (net.Conn, error) { return a.desk.openRelay(ctx, id, addr) }
+	} else if dlTestDial != nil {
 		dial = dlTestDial
 	}
 	tr := &http.Transport{DialContext: dial, Proxy: nil, DisableKeepAlives: true, TLSHandshakeTimeout: to, ResponseHeaderTimeout: to,
@@ -1238,7 +1289,8 @@ func (a *App) dlHTTP(ctx context.Context, x loginArgs) (string, error) {
 func loginTool() tool {
 	str := func(s string) map[string]any { return prop("string", s) }
 	return tool{Name: "login", Destructive: true,
-		Description: "Sign in to a device that needs a password, without seeing it. op=request(kind=ssh|web, target, user, reason[, minutes]) — " +
+		Description: "Sign in to a device that needs a password, without seeing it. op=request(kind=ssh|web, target, user, reason[, minutes, via]) — " +
+			"via=pc-<id>: a device on that PC's network, reached through its mcp016desk agent (target: LAN name or IP; private addresses only). " +
 			"ssh: target alias|host[:port], elevate=sudo|su, otp=true if it asks for a code; web: target URL, auth=basic|digest|bearer|header|form|json, " +
 			"login_url, user_field/pass_field, token_path (json), header_name (header, or the token header for json), insecure_tls. " +
 			"Then tell the user to open the /ui link given and sign in; NEVER ask for passwords in chat. status(id[,wait_sec<=60]) / list; " +
@@ -1246,7 +1298,7 @@ func loginTool() tool {
 			"http(id, url (path or URL on the same origin), method, headers, body; non-GET needs mode=write) with the session's cookies/credentials; close(id).",
 		Schema: obj(map[string]any{
 			"op": opProp("request", "status", "list", "exec", "http", "close"), "id": str("login id"),
-			"kind": opProp("ssh", "web"), "target": str("ssh: alias|host[:port]; web: http(s)://host[:port]/"), "user": str("login name (the user can change it)"),
+			"kind": opProp("ssh", "web"), "target": str("ssh: alias|host[:port]; web: http(s)://host[:port]/"), "user": str("login name (the user can change it)"), "via": str("pc-<id>: reach target through that PC's agent (devices on its LAN)"),
 			"reason": str("request: shown to the user; exec/http write: why"), "minutes": prop("integer", "session length, default 30, max 480"),
 			"auth": opProp("basic", "digest", "bearer", "header", "form", "json"), "login_url": str("web: login page/endpoint, default target"),
 			"user_field": str("form/json: user field name"), "pass_field": str("form/json: password field name"), "token_path": str("json: token in the answer, e.g. data.token"),
