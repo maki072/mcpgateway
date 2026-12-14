@@ -518,7 +518,7 @@ async function viewPCs(host) {
     const screen = el("div", { class: "row" },
       p.view_ok ? el("button", { class: "pri", disabled: !p.online, onclick: () => openScreen(p.id), text: "🖥 Открыть экран" })
         : el("span", { class: "mut", text: "Экран: нужен агент 0.3.0 и новее (обновите программу на компьютере: rd update)." }),
-      el("label", { title: "Программа в режиме окна спрашивает всегда; в режиме службы — только с этой галочкой" }, ask, " спрашивать пользователя перед подключением к экрану"));
+      el("label", { title: "Без галочки оператор подключается к экрану сразу; пользователь видит оранжевую рамку и запись в окне программы" }, ask, " спрашивать пользователя перед подключением к экрану"));
     // chat with the user at this PC
     const log = el("div", { class: "chat" }), inp = el("input", { placeholder: "сообщение пользователю — увидит в окне программы", size: 50, maxlength: 2000 });
     let seq = 0;

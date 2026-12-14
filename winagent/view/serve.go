@@ -339,7 +339,12 @@ type venc interface {
 
 type mfVideo struct{ e *mfEnc }
 
-func (m *mfVideo) encode(f *frame, key bool) ([]byte, bool, error) {
+func (m *mfVideo) encode(f *frame, key bool) (out []byte, isKey bool, err error) {
+	defer func() { // a driver fault must not end the session: the caller falls back to the next codec
+		if p := recover(); p != nil {
+			out, isKey, err = nil, false, fmt.Errorf("encoder crashed: %v", p)
+		}
+	}()
 	m.e.toNV12(f)
 	return m.e.encode(key)
 }

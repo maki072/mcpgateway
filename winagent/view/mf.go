@@ -384,6 +384,9 @@ func (e *mfEnc) pull() ([]byte, bool, bool, error) {
 			release(db.Sample)
 			return nil, false, false, hrErr("ProcessOutput", r)
 		}
+		if db.Sample == 0 { // some encoders (NVIDIA) answer S_OK with no sample: nothing ready yet
+			return nil, false, false, nil
+		}
 		defer release(db.Sample)
 		var buf uintptr
 		if r := comCall(db.Sample, 41, uintptr(unsafe.Pointer(&buf))); failed(r) { // ConvertToContiguousBuffer

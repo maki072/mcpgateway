@@ -154,6 +154,7 @@ func TestDeskE2E(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	a.desk.routes(mux)
+	mux.HandleFunc("/test/view", a.uiView)
 	go http.Serve(ln, mux)
 
 	// the page and the download carry the configuration
@@ -300,6 +301,26 @@ func TestDeskE2E(t *testing.T) {
 	if s := rd("diag", rdArgs{}); !strings.Contains(s, "diagnostics") {
 		t.Fatalf("diag: %s", s)
 	}
+	// a live screen session through the gateway, the agent and the real module stays up
+	defer func() { // runs before the temp dir goes
+		if t.Failed() {
+			b, _ := os.ReadFile(filepath.Join(T, "agentdata", "audit.log"))
+			for _, l := range strings.Split(string(b), "\n") {
+				if strings.Contains(l, "stderr") {
+					t.Log(l)
+				}
+			}
+		}
+	}()
+	view := filepath.Join(T, "view.exe")
+	vb := exec.Command("go", "build", "-o", view, "./view")
+	vb.Dir = "../winagent"
+	if out, err := vb.CombinedOutput(); err != nil {
+		t.Fatalf("build view: %v: %s", err, out)
+	}
+	cfg.Desk.ViewBinary = view
+	viewE2E(t, ln.Addr().String(), id)
+
 	// a second copy with the same identity (what "elevate" starts) takes the id over
 	a.desk.mu.Lock()
 	first := a.desk.live[id]
@@ -333,4 +354,61 @@ func TestDeskE2E(t *testing.T) {
 	if n != 0 {
 		t.Fatal("forgotten agent still online")
 	}
+}
+
+// viewE2E opens /test/view like the viewer page does, acknowledges pictures, pings, and expects the session
+// to last (it once ended after ~2 s on a real PC).
+func viewE2E(t *testing.T, addr string, id int) {
+	nc, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := wsClient(nc, addr, fmt.Sprintf("/test/view?id=%05d", id), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	send := func(typ byte, p []byte) {
+		b := binary.LittleEndian.AppendUint32(nil, uint32(1+len(p)))
+		b = append(b, typ)
+		if _, err := ws.Write(append(b, p...)); err != nil {
+			t.Errorf("send: %v", err)
+		}
+	}
+	start := time.Now()
+	counts := map[byte]int{}
+	var lastInfo string
+	_ = ws.SetReadDeadline(time.Now().Add(12 * time.Second))
+	go func() {
+		for i := 0; i < 5; i++ {
+			time.Sleep(2 * time.Second)
+			send(0x13, []byte(fmt.Sprintf(`{"ping":%d}`, time.Now().UnixMilli())))
+		}
+	}()
+	hdr := make([]byte, 5)
+	for {
+		if _, err := io.ReadFull(ws, hdr); err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				break // still open after 12 s: good
+			}
+			t.Fatalf("view session ended after %v: %v (got %v, last info %s)", time.Since(start).Round(time.Millisecond), err, counts, lastInfo)
+		}
+		p := make([]byte, binary.LittleEndian.Uint32(hdr)-1)
+		if _, err := io.ReadFull(ws, p); err != nil {
+			t.Fatalf("view read: %v", err)
+		}
+		counts[hdr[4]]++
+		switch hdr[4] {
+		case 0x02:
+			send(0x14, p[6:10])
+		case 0x03:
+			send(0x14, p[0:4])
+		case 0x06:
+			lastInfo = string(p)
+		}
+	}
+	if counts[0x01] != 1 || counts[0x02]+counts[0x03] == 0 {
+		t.Fatalf("no hello or picture: %v %s", counts, lastInfo)
+	}
+	t.Logf("view session: %v", counts)
 }

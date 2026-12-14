@@ -408,9 +408,17 @@ func (d *Desk) openView(ctx context.Context, tok string, ask bool) {
 func (d *Desk) moduleLog(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 4096), 16<<10)
+	other := 0
 	for sc.Scan() {
 		f := strings.SplitN(sc.Text(), " ", 3)
-		if len(f) < 3 || f[0] != "LOG" {
+		if len(f) < 3 || f[0] != "LOG" { // a crash report: keep its first lines in the audit log
+			if other < 12 && strings.TrimSpace(sc.Text()) != "" {
+				other++
+				d.srv.audit.log(map[string]any{"ev": "view", "kind": "stderr", "text": clip(sc.Text(), 300)})
+				if other == 1 {
+					d.addLog("warn", "модуль экрана: "+clip(sc.Text(), 200))
+				}
+			}
 			continue
 		}
 		kind := f[1]

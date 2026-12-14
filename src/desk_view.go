@@ -152,7 +152,7 @@ func (h *deskHub) openView(id int) (net.Conn, error) {
 	h.mu.Lock()
 	ask := false
 	if ag := h.agents[id]; ag != nil {
-		ask = ag.AskView || ag.Mode != "service"
+		ask = ag.AskView // the user is asked only when the operator ticked it for this PC
 	}
 	h.mu.Unlock()
 	s, err := h.openStreamMsg(id, func(tok string) any {
