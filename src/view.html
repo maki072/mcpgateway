@@ -273,8 +273,9 @@ function onCursor(p) {
   drawCursor();
 }
 function drawCursor() {
-  const s = shapes.get(cid);
-  if (!cvis || !s || !fw) { cur.style.display = "none"; return; }
+  const s = shapes.get(cid), none = !cvis || !s || !fw;
+  stage.style.cursor = none ? "default" : ""; // Windows with no mouse (servers) hides its pointer: keep the operator's own
+  if (none) { cur.style.display = "none"; return; }
   if (cur.dataset.id !== String(cid)) { cur.src = s.url; cur.dataset.id = String(cid); }
   const L = $("layers"), ox = +L.dataset.ox || 0, oy = +L.dataset.oy || 0, k = (info.scale || 1);
   cur.style.display = "block";

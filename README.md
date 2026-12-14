@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.8.3:
-`ad503f59146cbb4476f581145b253a63d0551c23935fa9e181e0444b61c9d2a2`
+Expected SHA-256 for v0.8.4:
+`43b0a3d76cebaa1e344d91c66ce79df96c7282e9c6a218636c44fd2ea906a9a3`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.8.4
+- Screen page: when the PC shows no pointer (Windows hides it on a machine with no mouse, typical for servers), the operator's own pointer stays visible instead of none at all.
 
 ### v0.8.3
 - Screen page: in Firefox and Safari a click no longer brings up the browser's «Paste» button (the page read the clipboard on every click there); Ctrl+V sends the text through the paste event. A mouse button whose release the page missed is released on the PC.
