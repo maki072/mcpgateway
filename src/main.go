@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.8.5"
+const version = "0.9.1"
 
 // HostCfg describes one SSH target. RO credentials are used for mode=read,
 // RW credentials only for mode=write (and uploads).
@@ -64,8 +64,12 @@ type Config struct {
 	RedirectAllow []string           `json:"redirect_allow"`  // exact redirect URIs accepted at registration
 	AllowLoopback bool               `json:"allow_loopback"`  // accept http://localhost|127.0.0.1:any/callback
 	Hosts         map[string]HostCfg `json:"hosts"`
-	DevInsecure   bool               `json:"dev_insecure"` // plain HTTP; only honoured when MCPGW_DEV=1
-	TmpMaxAgeDays int                `json:"tmp_max_age_days"`
+
+	LoginProfiles map[string]dlParams `json:"login_profiles"` // extra or replaced device profiles of the login tool
+	LoginTargets  map[string]string   `json:"login_targets"`  // device address (as in target) -> profile
+
+	DevInsecure   bool `json:"dev_insecure"` // plain HTTP; only honoured when MCPGW_DEV=1
+	TmpMaxAgeDays int  `json:"tmp_max_age_days"`
 
 	// Remote-login hardening: sources outside trusted_cidrs need TOTP + Cloudflare Turnstile.
 	TrustedCIDRs        []string `json:"trusted_cidrs"`
@@ -125,6 +129,18 @@ func loadConfig(path string) (*Config, error) {
 	for _, f := range []string{c.KBDir, c.TmpDir, c.StateFile, c.AuthFile, c.AuditLog, c.KnownHosts} {
 		if f == "" {
 			return nil, errors.New("config: kb_dir, tmp_dir, state_file, auth_file, audit_log, known_hosts are required")
+		}
+	}
+	for name, p := range c.LoginProfiles {
+		if err := p.validate(); err != nil {
+			return nil, fmt.Errorf("config: login_profiles %q: %w", name, err)
+		}
+	}
+	for target, name := range c.LoginTargets {
+		if _, ok := c.LoginProfiles[name]; !ok {
+			if _, ok := dlProfiles[name]; !ok {
+				return nil, fmt.Errorf("config: login_targets %q: unknown profile %q", target, name)
+			}
 		}
 	}
 	if err := c.deskDefaults(); err != nil {

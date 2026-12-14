@@ -52,6 +52,7 @@ const (
 	dlMaxOpen    = 20
 	dlMaxTries   = 5
 	dlMaxPage    = 1 << 20
+	dlMaxBatch   = 200 // stdin lines of a shell command
 )
 
 var (
@@ -95,7 +96,8 @@ type devLogin struct {
 	dir             string    // ssh: private temp dir with the control and askpass sockets
 	shell           *devShell // set when the device runs commands only in one interactive shell (devshell.go)
 	useShell        bool
-	probed          bool // it is known whether the device runs commands on channels of their own
+	p               dlParams // connection parameters (devparams.go)
+	probed          bool     // it is known whether the device runs commands on channels of their own
 	master          *exec.Cmd
 	done            chan struct{} // closed when the master exits
 	origin          string        // web: scheme://host[:port]
@@ -185,7 +187,28 @@ func (s *dlStore) janitor(ctx context.Context) {
 	}
 }
 
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *devLogin) masterAlive() bool { return d.done != nil && !closed(d.done) }
+
+// stopShell ends a shell that is a channel of the master.
+func (d *devLogin) stopShell() {
+	if d.shell != nil && d.shell.proc != nil {
+		_ = d.shell.proc.Process.Kill()
+		<-d.shell.done
+	}
+	d.shell = nil
+}
+
 func (d *devLogin) stopMaster() {
+	d.stopShell()
 	if d.master != nil && d.master.Process != nil {
 		_ = d.master.Process.Kill()
 		<-d.done
@@ -243,8 +266,9 @@ type loginArgs struct {
 	// ssh
 	Elevate string `json:"elevate"`
 	OTP     bool   `json:"otp"`
-	Shell   bool   `json:"shell"` // the device takes commands only in an interactive shell
+	Shell   bool   `json:"shell"` // the device takes commands only in an interactive shell (= mode=shell)
 	Minutes int    `json:"minutes"`
+	connParams
 	// status
 	WaitSec int `json:"wait_sec"`
 	// exec
@@ -267,6 +291,50 @@ type loginArgs struct {
 	FollowRedirects bool              `json:"follow_redirects"`
 }
 
+// params is the connection set given in the call. mode means the transport at request and set, read|write at exec.
+func (x loginArgs) params() (dlParams, error) {
+	p := dlParams{Mode: x.Mode, TimeoutSec: x.TimeoutSec, connParams: x.connParams}
+	if x.Shell {
+		if p.Mode != "" && p.Mode != "shell" {
+			return p, errors.New("shell=true contradicts mode=" + p.Mode)
+		}
+		p.Mode = "shell"
+	}
+	return p, p.validate()
+}
+
+func (p dlParams) isZero() bool {
+	b, _ := json.Marshal(p)
+	return string(b) == "{}"
+}
+
+// dlInitParams: explicit arguments over a profile (given, or from login_targets). A target that was found to
+// run no separate commands starts in a shell.
+func (a *App) dlInitParams(d *devLogin, x dlParams) error {
+	name := x.Profile
+	if name == "" {
+		if name = a.cfg.LoginTargets[d.Target]; name == "" {
+			name = a.cfg.LoginTargets[d.addr]
+		}
+	}
+	var p dlParams
+	if name != "" {
+		var err error
+		if p, err = a.dlProfile(name); err != nil {
+			return err
+		}
+	}
+	d.p = p.merge(x)
+	d.useShell = d.p.Mode == "shell"
+	if d.useShell && d.Elevate != "" {
+		return errors.New("shell mode does not go with elevate")
+	}
+	if (d.p.Mode == "" || d.p.Mode == "auto") && d.Elevate == "" {
+		_, d.useShell = a.dlLearned()[d.learnKey()]
+	}
+	return nil
+}
+
 func dlOrigin(u *url.URL) string { return strings.ToLower(u.Scheme + "://" + u.Host) }
 
 func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
@@ -285,6 +353,13 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 		if f != "" && !dlFieldRe.MatchString(f) {
 			return "", errors.New("user_field/pass_field: letters, digits and _.[]:- only")
 		}
+	}
+	if x.Mode == "read" || x.Mode == "write" { // the exec meaning of mode: nothing to do at request
+		x.Mode = ""
+	}
+	params, err := x.params()
+	if err != nil {
+		return "", err
 	}
 	d := &devLogin{dlInfo: dlInfo{Kind: x.Kind, User: x.User, Reason: clip(strings.TrimSpace(x.Reason), 300),
 		Minutes: x.Minutes, State: "pending", Created: time.Now()}}
@@ -306,10 +381,6 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 		if x.Elevate != "" && x.Elevate != "sudo" && x.Elevate != "su" {
 			return "", errors.New(`elevate must be "sudo" or "su"`)
 		}
-		if x.Shell && x.Elevate != "" {
-			return "", errors.New("shell=true does not go with elevate")
-		}
-		d.useShell = x.Shell
 		host, port := x.Target, 22
 		if h, ok := a.cfg.Hosts[x.Target]; ok && d.viaID == 0 {
 			host, port = h.Addr, h.Port
@@ -327,6 +398,9 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 				return "", errors.New("target with via: name or IP[:port] of a device on the PC's network")
 			}
 			d.Target, d.Elevate, d.OTP, d.addr, d.port = x.Target, x.Elevate, x.OTP, host, port
+			if err := a.dlInitParams(d, params); err != nil {
+				return "", err
+			}
 			break
 		}
 		ip := net.ParseIP(host)
@@ -343,9 +417,12 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 			return "", err
 		}
 		d.Target, d.Elevate, d.OTP, d.addr, d.port = x.Target, x.Elevate, x.OTP, ip.String(), port
+		if err := a.dlInitParams(d, params); err != nil {
+			return "", err
+		}
 	case "web":
-		if x.Elevate != "" || x.OTP || x.Shell {
-			return "", errors.New("elevate/otp/shell are for kind=ssh")
+		if x.Elevate != "" || x.OTP || params.Mode != "" || x.connParams != (connParams{}) {
+			return "", errors.New("elevate/otp/shell and the connection parameters are for kind=ssh")
 		}
 		u, err := url.Parse(x.Target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !validHost(u.Hostname()) || u.User != nil {
@@ -472,7 +549,7 @@ func (a *App) dlStatus(ctx context.Context, id string, wait int) (string, error)
 	end := time.Now().Add(time.Duration(min(max(wait, 0), 60)) * time.Second)
 	for cur := first; ; cur = snap() {
 		if cur.State != first.State || cur.Tries != first.Tries || time.Now().After(end) {
-			return dlLine(cur), nil
+			return d.statusText(cur), nil
 		}
 		select {
 		case <-ctx.Done():
@@ -480,6 +557,109 @@ func (a *App) dlStatus(ctx context.Context, id string, wait int) (string, error)
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func (d *devLogin) statusText(i dlInfo) string {
+	s := dlLine(i)
+	if i.Kind == "ssh" {
+		d.mu.Lock()
+		s += "\n" + d.describeParams()
+		d.mu.Unlock()
+	}
+	return s
+}
+
+// ---- op=set ----
+
+func (a *App) dlSet(x loginArgs) (string, error) {
+	d, err := devLogins.get(x.ID)
+	if err != nil {
+		return "", err
+	}
+	if d.Kind != "ssh" {
+		return "", errors.New("op=set is for ssh logins")
+	}
+	over, err := x.params()
+	if err != nil {
+		return "", err
+	}
+	if over.isZero() {
+		return "", errors.New("op=set: nothing to change (mode, profile, prompt_regex, pager, timeout_sec, ...)")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !waiting(d.State) && d.State != "active" {
+		return "", fmt.Errorf("login %s is %s: request a new one", d.ID, d.State)
+	}
+	next := d.p
+	if over.Profile != "" { // a profile starts over, explicit arguments on top
+		if next, err = a.dlProfile(over.Profile); err != nil {
+			return "", err
+		}
+	}
+	next = next.merge(over)
+	shell := d.useShell
+	switch next.Mode {
+	case "shell":
+		shell = true
+	case "exec":
+		shell = false
+	}
+	if shell && d.Elevate != "" {
+		return "", errors.New("shell mode does not go with elevate")
+	}
+	old := d.p
+	d.p = next
+	if err := a.dlReshape(d, shell, old.needsReconnect(next)); err != nil {
+		d.p = old
+		return "", err
+	}
+	if over.Mode == "auto" {
+		d.probed = false
+	}
+	if over.Mode == "exec" {
+		a.dlLearn(d.learnKey(), false)
+	}
+	if d.shell != nil {
+		d.shell.setOpts(d.p.shOpts())
+	}
+	return dlLine(d.dlInfo) + "\n" + d.describeParams(), nil
+}
+
+// dlReshape brings the connection to the wanted transport without asking for the password again. A shell is
+// first tried as one more channel of the open connection; signing in again with the stored password is the
+// fallback (and what a change of algorithms or terminal needs). d.mu must be held.
+func (a *App) dlReshape(d *devLogin, shell, reconnect bool) error {
+	was := d.useShell
+	if d.State != "active" {
+		d.useShell = shell
+		return nil
+	}
+	if !reconnect {
+		if shell == was {
+			return nil
+		}
+		if shell && d.masterAlive() {
+			if err := a.dlShellOnMaster(d); err == nil {
+				d.useShell = true
+				return nil
+			}
+		}
+		if !shell && d.shell != nil && d.shell.proc != nil && d.masterAlive() {
+			d.stopShell()
+			d.useShell = false
+			return nil
+		}
+	}
+	if d.OTP || d.pass == "" {
+		return errors.New("this change needs a new connection, which needs a one-time code: request a new login")
+	}
+	d.useShell = shell
+	if err := a.dlSSHStart(d); err != nil {
+		d.useShell = was // the next call signs in the old way
+		return errors.New("signing in again failed: " + d.mask(err.Error()))
+	}
+	return nil
 }
 
 // ---- sign-in (from the page) ----
@@ -571,14 +751,9 @@ func (a *App) dlSSHBase(d *devLogin) []string {
 		"-o", "UserKnownHostsFile=" + a.dlKnownHosts(),
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-		"-o", "ConnectTimeout=10",
-		// devices that take a password are often old (switch and router firmware): allow their algorithms
-		// on top of the modern defaults, which are still preferred
-		"-o", "HostKeyAlgorithms=+ssh-rsa",
-		"-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1",
-		"-o", "Ciphers=+aes128-cbc,aes256-cbc,3des-cbc",
-		"-o", "MACs=+hmac-sha1",
+		"-o", "ConnectTimeout=" + strconv.Itoa(orInt(d.p.ConnectTimeoutSec, 10)),
 		"-p", strconv.Itoa(d.port), "-l", d.User}
+	args = append(args, d.p.algOpts()...)
 	if d.viaID > 0 { // through the PC's agent; LAN addresses repeat across sites, so the host key is kept per PC
 		exe, _ := os.Executable()
 		target := net.JoinHostPort(d.addr, strconv.Itoa(d.port))
@@ -685,60 +860,127 @@ func (a *App) dlSSHStart(d *devLogin) error {
 	}
 	mode := []string{"-N", "-o", "ControlMaster=yes", "-o", "ControlPersist=no"}
 	if d.useShell {
-		mode = []string{"-tt", "-o", "ControlMaster=no"}
+		mode = []string{d.ttyFlag(), "-o", "ControlMaster=no"}
 	}
 	args := append(append(a.dlSSHBase(d), mode...),
 		"-o", "BatchMode=no", "-o", "PubkeyAuthentication=no",
 		"-o", "PreferredAuthentications=keyboard-interactive,password", "-o", "NumberOfPasswordPrompts=1",
-		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", d.addr)
+		"-o", "ServerAliveInterval="+strconv.Itoa(orInt(d.p.KeepaliveSec, 15)), "-o", "ServerAliveCountMax=3", d.addr)
 	cmd := exec.Command(a.cfg.SSHBin, args...)
 	cmd.Env = append(cleanEnv(), "SSH_ASKPASS="+exe, "SSH_ASKPASS_REQUIRE=force", "DISPLAY=:0", "MCPGW_ASKPASS="+ap.path)
 	var se limitedBuf
 	cmd.Stderr = &se
+	limit := time.Duration(max(40, d.p.ConnectTimeoutSec+30)) * time.Second
 	var sh *devShell
+	var done chan struct{}
 	if d.useShell {
-		cmd.Env = append(cmd.Env, "TERM=vt100")
-		in, err := cmd.StdinPipe()
-		if err != nil {
-			return err
+		if sh, err = d.startShell(cmd, limit); sh != nil {
+			done = sh.done
 		}
-		sh = &devShell{in: in}
-		cmd.Stdout = sh
-		_, _ = io.WriteString(in, "\r") // delivered once the shell is open: makes it print a prompt
+	} else {
+		done, err = dlStart(cmd, limit, func() bool { // ssh opens the control socket only after authentication
+			_, serr := os.Stat(sock)
+			return serr == nil
+		})
 	}
-	if err := cmd.Start(); err != nil {
+	switch {
+	case errors.Is(err, errSSHExited):
+		log.Printf("device login %s (%s) failed: %s", d.ID, d.describe(), d.mask(maskSecrets(clip(strings.TrimSpace(se.String()), 2000))))
+		return dlSSHError(se.String())
+	case errors.Is(err, errSSHSlow):
+		return fmt.Errorf("устройство не ответило за %d секунд", int(limit.Seconds()))
+	case err != nil:
 		return err
+	}
+	d.master, d.done, d.shell = cmd, done, sh
+	return nil
+}
+
+var (
+	errSSHExited = errors.New("ssh exited")
+	errSSHSlow   = errors.New("ssh not ready in time")
+)
+
+// dlStart starts ssh and waits until it is ready. done is closed when it exits.
+func dlStart(cmd *exec.Cmd, limit time.Duration, ready func() bool) (chan struct{}, error) {
+	if err := cmd.Start(); err != nil {
+		return nil, err
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	limit := time.After(40 * time.Second)
+	deadline := time.After(limit)
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-done:
-			log.Printf("device login %s (%s) failed: %s", d.ID, d.describe(), d.mask(maskSecrets(clip(strings.TrimSpace(se.String()), 2000))))
-			return dlSSHError(se.String())
-		case <-limit:
+			return done, errSSHExited
+		case <-deadline:
 			_ = cmd.Process.Kill()
 			<-done
-			return errors.New("устройство не ответило за 40 секунд")
+			return done, errSSHSlow
 		case <-tick.C:
-			ready := false
-			if sh != nil { // the device prints only after authentication
-				out, silent := sh.peek()
-				// wait for the prompt: the banner may pause before it (5s: a prompt we do not recognize)
-				atPrompt := shPromptRe.MatchString(shAnsiRe.ReplaceAllString(lastLine(out), ""))
-				ready = len(out) > 0 && silent > 1500*time.Millisecond && (atPrompt || silent > 5*time.Second)
-			} else if _, err := os.Stat(sock); err == nil { // ssh opens the control socket only after authentication
-				ready = true
-			}
-			if ready {
-				d.master, d.done, d.shell = cmd, done, sh
-				return nil
+			if ready() {
+				return done, nil
 			}
 		}
 	}
+}
+
+func (d *devLogin) ttyFlag() string {
+	if d.p.PTY != nil && !*d.p.PTY {
+		return "-T"
+	}
+	return "-tt"
+}
+
+// startShell runs cmd as an interactive shell and waits for its prompt. The shell is nil on error.
+func (d *devLogin) startShell(cmd *exec.Cmd, limit time.Duration) (*devShell, error) {
+	term := d.p.Term
+	if term == "" {
+		term = "vt100"
+	}
+	cmd.Env = append(cmd.Env, "TERM="+term)
+	in, cleanup, err := shellStdin(cmd, d.ttyFlag() == "-tt", d.p.Cols, d.p.Rows)
+	if err != nil {
+		return nil, err
+	}
+	sh := &devShell{in: in, o: d.p.shOpts()}
+	cmd.Stdout = sh
+	_, _ = io.WriteString(in, sh.opts().newline)   // delivered once the shell is open: makes it print a prompt
+	done, err := dlStart(cmd, limit, func() bool { // the device prints only after authentication
+		out, silent := sh.peek()
+		// wait for the prompt: the banner may pause before it (5s: a prompt we do not recognize)
+		return len(out) > 0 && silent > 1500*time.Millisecond && (sh.atPrompt(out) || silent > 5*time.Second)
+	})
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	sh.done = done
+	go func() { <-done; cleanup() }()
+	if out, _ := sh.peek(); sh.atPrompt(out) {
+		sh.setPrompt(strings.TrimSpace(shAnsiRe.ReplaceAllString(lastLine(out), "")))
+	}
+	return sh, nil
+}
+
+// dlShellOnMaster opens the shell as one more channel of the open connection. d.mu must be held.
+func (a *App) dlShellOnMaster(d *devLogin) error {
+	d.stopShell()
+	args := append(a.dlSSHBase(d), "-o", "ControlMaster=no", "-o", "BatchMode=yes", d.ttyFlag(), d.addr)
+	cmd := exec.Command(a.cfg.SSHBin, args...)
+	cmd.Env = cleanEnv()
+	var se limitedBuf
+	cmd.Stderr = &se
+	sh, err := d.startShell(cmd, 15*time.Second)
+	if err != nil {
+		log.Printf("device login %s: no shell on the open connection: %v: %s", d.ID, err, d.mask(maskSecrets(clip(strings.TrimSpace(se.String()), 500))))
+		return err
+	}
+	sh.proc = cmd
+	d.shell = sh
+	return nil
 }
 
 func dlSSHError(stderr string) error {
@@ -798,11 +1040,13 @@ func (a *App) dlEnsureSSH(d *devLogin) error {
 	if err := a.dlActive(d); err != nil {
 		return err
 	}
-	if d.done != nil { // nil: signing in again for shell mode failed and left no connection
-		select {
-		case <-d.done:
-		default:
+	// done is nil when signing in again for another mode failed and left no connection
+	if d.masterAlive() {
+		if !d.useShell || d.shell != nil && !closed(d.shell.done) {
 			return nil
+		}
+		if d.OTP {
+			return a.dlShellOnMaster(d)
 		}
 	}
 	if d.OTP || d.pass == "" {
@@ -855,12 +1099,27 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 		d.mu.Unlock()
 		return "", err
 	}
+	auto := d.p.Mode == "" || d.p.Mode == "auto"
+	// a command that enters a configuration mode: on a channel of its own the mode would be lost at once
+	if auto && !d.useShell && d.Elevate == "" && x.Mode == "write" && shEnterRe.MatchString(x.Command) {
+		if err := a.dlReshape(d, true, false); err != nil {
+			d.mu.Unlock()
+			return "", err
+		}
+		a.dlLearn(d.learnKey(), true)
+	}
+	if x.TimeoutSec <= 0 {
+		x.TimeoutSec = d.p.TimeoutSec
+	}
 	elevate, elev := d.Elevate, d.elev
 	args := append(a.dlSSHBase(d), "-o", "ControlMaster=no", "-o", "BatchMode=yes")
 	shell, done := d.shell, d.done
 	useShell := d.useShell
+	if useShell {
+		done = shell.done
+	}
 	// elevate means a unix host; with a one-time code there is no signing in again, so nothing to find out
-	probe := !useShell && !d.probed && !d.OTP && d.Elevate == ""
+	probe := auto && !useShell && !d.probed && !d.OTP && d.Elevate == ""
 	d.mu.Unlock()
 	if probe {
 		works, err := a.dlExecWorks(ctx, slices.Clip(args), d.addr, done)
@@ -871,6 +1130,7 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 			if err := a.dlToShell(d); err != nil {
 				return "", err
 			}
+			a.dlLearn(d.learnKey(), true)
 		}
 		d.mu.Lock()
 		d.probed = true
@@ -928,7 +1188,7 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 	if tty {
 		out = dlStripPty(out)
 	}
-	if strings.Contains(se.String(), "Session open refused by peer") {
+	if auto && strings.Contains(se.String(), "Session open refused by peer") {
 		if err := a.dlToShell(d); err != nil {
 			return "", err
 		}
@@ -1018,49 +1278,106 @@ func (a *App) dlToShell(d *devLogin) error {
 	return nil
 }
 
-// dlShellExec types the command into the login's shell.
+// dlShellExec types the command into the login's shell, then the lines of stdin one by one (a batch: it stops at
+// the first error, question or timeout). Every line is checked before anything is typed.
 func (a *App) dlShellExec(ctx context.Context, d *devLogin, sh *devShell, done <-chan struct{}, x loginArgs, ea execArgs, line string, filters []lineFilter) (string, error) {
-	if x.AsRoot || x.Stdin != "" {
-		return "", errors.New("this device takes commands in its shell only: as_root and stdin are not supported")
+	if x.AsRoot {
+		return "", errors.New("this device takes commands in its shell only: as_root is not supported")
 	}
-	if strings.ContainsFunc(line, func(r rune) bool { return r < 32 && r != '\t' }) {
-		return "", errors.New("one command line per call for this device (no newlines or control characters)")
+	type step struct {
+		line    string
+		filters []lineFilter
+	}
+	steps := []step{{line, filters}}
+	if x.Stdin != "" {
+		more := strings.Split(strings.TrimRight(strings.ReplaceAll(x.Stdin, "\r\n", "\n"), "\n"), "\n")
+		if len(more) > dlMaxBatch {
+			return "", fmt.Errorf("stdin: at most %d lines in a shell", dlMaxBatch)
+		}
+		for _, l := range more {
+			st := step{line: l}
+			if strings.TrimSpace(l) != "" {
+				c := ea
+				c.Command = l
+				if err := a.precheck(c); err != nil {
+					return "", err
+				}
+				if x.Mode == "read" {
+					var err error
+					if st.line, st.filters, err = readPipeline(l); err != nil {
+						return "", err
+					}
+				}
+			}
+			steps = append(steps, st)
+		}
+	}
+	at := sh.lastPrompt()
+	for _, s := range steps {
+		if strings.ContainsFunc(s.line, func(r rune) bool { return r < 32 && r != '\t' }) {
+			return "", errors.New("one command line per call for this device (no newlines or control characters): more lines go into stdin")
+		}
+		if err := shCheck(s.line, x.Mode, x.AllowDisruptiv, at); err != nil {
+			return "", err
+		}
 	}
 	to := x.TimeoutSec
 	if to <= 0 {
 		to = defTimeout
 	}
-	cctx, cancel := context.WithTimeout(ctx, time.Duration(min(to, maxTimeout))*time.Second)
-	defer cancel()
-	out, prompt, note, err := sh.run(cctx, line, done)
-	if err != nil {
-		return "", err
-	}
-	if x.Mode == "read" && strings.Contains(strings.ToLower(prompt), "(config") { // do not leave a read call in configuration mode
-		if _, p, _, err := sh.run(cctx, "end", done); err == nil {
-			prompt = p
+	all, cancelAll := context.WithTimeout(ctx, maxTimeout*time.Second)
+	defer cancelAll()
+	var prompt, note string
+	var transcript strings.Builder
+	failed, sent := false, 0
+	for _, s := range steps {
+		cctx, cancel := context.WithTimeout(all, time.Duration(min(to, maxTimeout))*time.Second)
+		out, p, n, err := sh.run(cctx, s.line, done)
+		cancel()
+		if err != nil {
+			return "", err
+		}
+		prompt, note = p, n
+		sent++
+		d.mu.Lock()
+		out = d.mask(out)
+		d.mu.Unlock()
+		failed = shCliErrRe.MatchString(out)
+		if out, err = applyFilters(out, s.filters); err != nil {
+			return "", err
+		}
+		if len(steps) > 1 {
+			fmt.Fprintf(&transcript, "%s %s\n", at, maskSecrets(s.line))
+			if out != "" {
+				transcript.WriteString(strings.TrimRight(out, "\n") + "\n")
+			}
+		} else {
+			transcript.WriteString(out)
+		}
+		at = prompt
+		if failed || note != "" {
+			break
 		}
 	}
-	d.mu.Lock()
-	out = d.mask(out)
-	d.mu.Unlock()
-	raw, err := applyFilters(out, filters)
-	if err != nil {
-		return "", err
-	}
-	stdout, err := shapeOutput(raw, ea)
+	stdout, err := shapeOutput(transcript.String(), ea)
 	if err != nil {
 		return "", err
 	}
 	res := "no exit code (shell)"
 	switch {
-	case prompt != "" && shCliErrRe.MatchString(out):
+	case prompt != "" && failed:
 		res = "exit 1 (shell), prompt " + prompt
 	case prompt != "":
 		res = "exit 0 (shell), prompt " + prompt
 	}
 	if note != "" {
 		res += "; " + note
+	}
+	if len(steps) > 1 {
+		res += fmt.Sprintf("; %d of %d lines sent", sent, len(steps))
+		if sent < len(steps) {
+			res += " (stopped: the rest were NOT sent)"
+		}
 	}
 	return res + "\n" + stdout, nil
 }
@@ -1477,22 +1794,32 @@ func loginTool() tool {
 	return tool{Name: "login", Destructive: true,
 		Description: "Sign in to a device that needs a password, without seeing it. op=request(kind=ssh|web, target, user, reason[, minutes, via]) — " +
 			"via=pc-<id>: a device on that PC's network, reached through its mcp016desk agent (target: LAN name or IP; private addresses only). " +
-			"ssh: target alias|host[:port], elevate=sudo|su, otp=true if it asks for a code, shell=true for a switch/router CLI that runs commands only interactively (usually detected by itself); a shell result marked waiting_for_input is a question: answer it with the next exec; web: target URL, auth=basic|digest|bearer|header|form|json, " +
+			"ssh: target alias|host[:port], elevate=sudo|su, otp=true if it asks for a code. Connection, all optional, at request or set: " +
+			"mode=auto|shell|exec (auto, the default: exec, and a shell when the device runs no separate commands or gets \"configure terminal\"; a shell keeps configuration modes between calls, so choose it for switch/router CLIs), " +
+			"profile=qtech-rgos|qtech-fastpath|qtech-qsr|linux, pty (true), term (vt100), cols/rows, prompt_regex, pager=auto|none|space, pager_regex, confirm_regex, newline=cr|crlf|lf, " +
+			"kex/host_key_algs/ciphers/macs (\"+name\" adds to the defaults), connect_timeout_sec (10), idle_timeout_sec (off), keepalive_sec (15), timeout_sec (exec, default 60). " +
+			"set(id, any of these) changes an open session without asking for the password again. " +
+			"In a shell, stdin lines are typed one by one after command (max 200; stops at an error or question) and commands that change the device need mode=write; " +
+			"a result marked waiting_for_input is a question: answer it with the next exec. web: target URL, auth=basic|digest|bearer|header|form|json, " +
 			"login_url, user_field/pass_field, token_path (json), header_name (header, or the token header for json), insecure_tls. " +
-			"Then tell the user to open the /ui link given and sign in; NEVER ask for passwords in chat. status(id[,wait_sec<=60]) / list; " +
+			"Then tell the user to open the /ui link given and sign in; NEVER ask for passwords in chat. status(id[,wait_sec<=60]) (shows the parameters in effect) / list; " +
 			"exec(id, command[, as_root, stdin, mode=write+reason+backup_note, grep/head/tail]) over the open SSH session; " +
 			"http(id, url (path or URL on the same origin), method, headers, body; non-GET needs mode=write) with the session's cookies/credentials; close(id).",
 		Schema: obj(map[string]any{
-			"op": opProp("request", "status", "list", "exec", "http", "close"), "id": str("login id"),
+			"op": opProp("request", "status", "list", "set", "exec", "http", "close"), "id": str("login id"),
 			"kind": opProp("ssh", "web"), "target": str("ssh: alias|host[:port]; web: http(s)://host[:port]/"), "user": str("login name (the user can change it)"), "via": str("pc-<id>: reach target through that PC's agent (devices on its LAN)"),
 			"reason": str("request: shown to the user; exec/http write: why"), "minutes": prop("integer", "session length, default 30, max 480"),
 			"auth": opProp("basic", "digest", "bearer", "header", "form", "json"), "login_url": str("web: login page/endpoint, default target"),
 			"user_field": str("form/json: user field name"), "pass_field": str("form/json: password field name"), "token_path": str("json: token in the answer, e.g. data.token"),
 			"header_name": str("header: name for the key; json: header for the token (default Authorization: Bearer)"), "insecure_tls": prop("boolean", "web: self-signed certificate"),
-			"elevate": opProp("sudo", "su"), "otp": prop("boolean", "ssh: the device asks for a one-time code"), "shell": prop("boolean", "ssh: type commands into one interactive shell (switch/router CLI)"), "wait_sec": prop("integer", "status: wait for a change, max 60"),
+			"elevate": opProp("sudo", "su"), "otp": prop("boolean", "ssh: the device asks for a one-time code"), "shell": prop("boolean", "ssh: same as mode=shell"), "wait_sec": prop("integer", "status: wait for a change, max 60"),
 			"command": str("exec: command"), "stdin": str("exec: stdin"), "as_root": prop("boolean", "exec: through sudo/su of the login"),
-			"mode": opProp("read", "write"), "backup_note": str("write: backup/rollback"), "allow_disruptive": prop("boolean", "write: confirm a disruptive command"),
-			"timeout_sec": prop("integer", "exec 1-600, http 1-60"), "grep": str("exec: keep matching lines"), "head": prop("integer", "exec: first N lines"),
+			"mode": opProp("read", "write", "auto", "shell", "exec"), "backup_note": str("write: backup/rollback"), "allow_disruptive": prop("boolean", "write: confirm a disruptive command"),
+			"timeout_sec": prop("integer", "exec 1-600, http 1-60"),
+			"profile":     str("ssh: device profile"), "pty": prop("boolean", "shell: ask for a terminal"), "term": str("shell: TERM"), "cols": prop("integer", "shell: terminal width"), "rows": prop("integer", "shell: terminal height"),
+			"prompt_regex": str("shell: matches the prompt line"), "pager": opProp("auto", "none", "space"), "pager_regex": str("shell: pager line"), "confirm_regex": str("shell: question line"), "newline": opProp("cr", "crlf", "lf"),
+			"kex": str("ssh algorithms"), "host_key_algs": str("ssh algorithms"), "ciphers": str("ssh algorithms"), "macs": str("ssh algorithms"),
+			"connect_timeout_sec": prop("integer", "ssh"), "idle_timeout_sec": prop("integer", "shell: silence that ends a command"), "keepalive_sec": prop("integer", "ssh"), "grep": str("exec: keep matching lines"), "head": prop("integer", "exec: first N lines"),
 			"tail": prop("integer", "exec: last N lines"), "max_bytes": prop("integer", "returned bytes"),
 			"url": str("http: path or URL"), "method": str("http: GET default"), "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 			"body": str("http: body"), "follow_redirects": prop("boolean", "http: same-origin redirects")}, "op"),
@@ -1513,7 +1840,16 @@ func loginTool() tool {
 					x.ID = ""
 				}
 				s, err = a.dlStatus(ctx, x.ID, x.WaitSec)
+			case "set":
+				if p, perr := x.params(); perr == nil {
+					lf["set"] = p
+				}
+				lf["reason"] = x.Reason
+				s, err = a.dlSet(x)
 			case "exec":
+				if x.Stdin != "" {
+					lf["stdin"] = maskSecrets(clip(x.Stdin, 400))
+				}
 				lf["command"], lf["mode"], lf["as_root"], lf["reason"], lf["backup_note"] = maskSecrets(clip(x.Command, 400)), x.Mode, x.AsRoot, x.Reason, x.BackupNote
 				s, err = a.dlExec(ctx, x)
 			case "http":
@@ -1522,7 +1858,7 @@ func loginTool() tool {
 			case "close":
 				s, err = a.dlEnd(x.ID, "closed")
 			default:
-				err = errors.New("op must be request, status, list, exec, http or close")
+				err = errors.New("op must be request, status, list, set, exec, http or close")
 			}
 			return s, lf, err
 		}}

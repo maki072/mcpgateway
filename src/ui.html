@@ -5,36 +5,44 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MCP gateway</title>
 <style nonce="{{NONCE}}">
-:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#d9dde5;--ac:#2557d6;--ac2:#e8eefc;--bad:#b42318;--ok:#067647;--code:#f0f2f6}
-@media (prefers-color-scheme:dark){:root{--bg:#10141b;--fg:#e6e9ef;--mut:#98a2b3;--card:#171c26;--bd:#2b3445;--ac:#6b93ff;--ac2:#1d2740;--bad:#ff7b72;--ok:#4cd08a;--code:#0e1219}}
+:root{--bg:#f4f6fa;--fg:#1c2330;--mut:#667085;--card:#fff;--bd:#dde1ea;--ac:#2557d6;--ac2:#e8eefc;--bad:#b42318;--ok:#067647;--code:#f0f2f6;--sh:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.08)}
+@media (prefers-color-scheme:dark){:root{--bg:#0f131a;--fg:#e6e9ef;--mut:#98a2b3;--card:#171c26;--bd:#2b3445;--ac:#6b93ff;--ac2:#1d2740;--bad:#ff7b72;--ok:#4cd08a;--code:#0e1219;--sh:none}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-header{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.6rem .9rem;background:var(--card);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:2}
-header h1{font-size:1rem;margin:0 .6rem 0 0}
-nav{display:flex;gap:.25rem;flex-wrap:wrap}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.55rem 1rem;background:var(--card);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:3;box-shadow:var(--sh)}
+header h1{font-size:1.02rem;margin:0 1rem 0 0}
+nav{display:flex;gap:.15rem;flex-wrap:wrap}
+nav button{border-color:transparent;background:transparent;font-weight:500}
+nav button:hover{background:var(--ac2)}
 button,select,input,textarea{font:inherit;color:inherit}
-button{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:.35rem .7rem;cursor:pointer}
+button{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:.4rem .8rem;min-height:2.2rem;cursor:pointer}
 button:hover{border-color:var(--ac)}
-button.on,button.pri{background:var(--ac);border-color:var(--ac);color:#fff}
+button.on,button.pri,nav button.on:hover{background:var(--ac);border-color:var(--ac);color:#fff}
 button.dng{color:var(--bad);border-color:var(--bad)}
 button:disabled{opacity:.5;cursor:default}
-input,select,textarea{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:.4rem .55rem}
+input,select,textarea{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:.45rem .65rem}
+:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
 .sp{flex:1}
-main{padding:.9rem;max-width:1200px;margin:0 auto}
-.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.8rem .9rem;margin-bottom:.9rem}
-.card h3{margin:.1rem 0 .6rem;font-size:.95rem}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.9rem}
-.files{display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:.9rem}
-@media(max-width:760px){.files{grid-template-columns:1fr}}
-.row{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center;margin:.3rem 0}
+main{padding:1rem;max-width:1400px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:.9rem 1rem;margin-bottom:1rem;box-shadow:var(--sh)}
+.card h3{margin:.4rem 0 .6rem;font-size:.95rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem}
+.files{display:grid;grid-template-columns:minmax(220px,320px) 1fr;gap:1rem}
+@media(max-width:760px){.files{grid-template-columns:1fr}main{padding:.6rem}}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.4rem 0}
 ul.list{list-style:none;margin:0;padding:0}
-ul.list li{padding:.3rem .5rem;border-radius:6px;cursor:pointer;display:flex;gap:.5rem;align-items:baseline;word-break:break-all}
+ul.list li{padding:.4rem .55rem;border-radius:8px;cursor:pointer;display:flex;gap:.5rem;align-items:baseline;word-break:break-all}
 ul.list li:hover{background:var(--ac2)}
 ul.list li.sel{background:var(--ac2);outline:1px solid var(--ac)}
-tr.sel td{background:var(--ac2)}
-.star{cursor:pointer;color:#d29922;font-size:1.1em}.star.off{color:var(--mut);opacity:.5}
+.tw{overflow-x:auto}
+tr.row-h:hover>td{background:var(--ac2)}
+tr.sel>td{background:var(--ac2)}
+th.sort{cursor:pointer;white-space:nowrap;user-select:none}th.sort:hover{color:var(--ac)}
+.chip{border-radius:999px;padding:.2rem .85rem;min-height:1.9rem;font-size:.9em}
+td select{font-size:.95em;padding:.25rem .35rem;max-width:11rem}
+.star{cursor:pointer;color:#d29922;font-size:1.2em}.star.off{color:var(--mut);opacity:.5}
 .badge{background:#f85149;color:#fff;border-radius:9px;padding:0 .4rem;font-size:.75em;margin-left:.3rem}
-.chat{max-height:16rem;overflow:auto;border:1px solid var(--bd,#30363d);border-radius:6px;padding:.4rem;margin:.3rem 0}
+.chat{max-height:16rem;overflow:auto;border:1px solid var(--bd);border-radius:8px;padding:.5rem;margin:.3rem 0}
 .chat .m{margin:.2rem 0;white-space:pre-wrap;word-break:break-word}.chat .m.op{color:var(--ac)}.chat .m.call{font-weight:600}
 td.nw{white-space:nowrap}
 td.barc{width:50%}
@@ -44,14 +52,16 @@ a{color:var(--ac)}
 textarea.ed{width:100%;min-height:52vh;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;resize:vertical;tab-size:2}
 pre{background:var(--code);border:1px solid var(--bd);border-radius:8px;padding:.6rem;overflow:auto;max-height:60vh;white-space:pre-wrap;word-break:break-word;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:.3rem 0}
 table{border-collapse:collapse;width:100%}
-th,td{text-align:left;padding:.25rem .5rem;border-bottom:1px solid var(--bd);font-size:.9em;vertical-align:top}
+th,td{text-align:left;padding:.45rem .55rem;border-bottom:1px solid var(--bd);font-size:.9em;vertical-align:top}
+th{color:var(--mut);font-weight:600}
 .bar{height:10px;background:var(--ac);border-radius:3px;min-width:2px}
 .bar.e{background:var(--bad)}
 .big{font-size:1.5rem;font-weight:600}
-.msg{padding:.45rem .7rem;border-radius:8px;margin:.5rem 0;background:var(--ac2)}
+.msg{padding:.5rem .8rem;border-radius:8px;margin:.5rem 0;background:var(--ac2)}
 .msg.err{background:transparent;border:1px solid var(--bad);color:var(--bad)}
-.login{max-width:22rem;margin:12vh auto}
-.login input{width:100%;margin:.3rem 0}
+.login{max-width:23rem;margin:12vh auto;padding:1.4rem}
+.login input{width:100%;margin:.35rem 0}
+.login button{width:100%;margin-top:.4rem}
 .hide{display:none!important}
 </style>
 </head>
@@ -60,7 +70,7 @@ th,td{text-align:left;padding:.25rem .5rem;border-bottom:1px solid var(--bd);fon
 <script nonce="{{NONCE}}">
 "use strict";
 const $app = document.getElementById("app");
-let csrf = "", root = "kb", cwd = ".", cur = null, dirty = false, tab = "files", needTotp = false;
+let csrf = "", root = "kb", cwd = ".", cur = null, dirty = false, tab = sessionStorage.getItem("tab") || "files", needTotp = false;
 
 function el(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -117,8 +127,9 @@ function showLogin(note) {
     $app.append(el("div", { class: "login card" }, el("h3", { text: "MCP gateway" }), el("div", { class: "msg err", text: "Вход из этой сети отключён." })));
     return;
   }
-  const pass = el("input", { type: "password", placeholder: "Passphrase", autocomplete: "current-password" });
-  const totp = el("input", { placeholder: "6-digit code", inputmode: "numeric", autocomplete: "one-time-code", class: needTotp ? "" : "hide" });
+  const user = userField();
+  const pass = el("input", { type: "password", name: "password", placeholder: "Пароль", autocomplete: "current-password", required: true });
+  const totp = el("input", { placeholder: "код из приложения (6 цифр)", inputmode: "numeric", autocomplete: "one-time-code", class: needTotp ? "" : "hide" });
   const msg = el("div");
   const cap = el("div", { class: "cap" });
   let tsTok = "", tsId = null;
@@ -134,7 +145,7 @@ function showLogin(note) {
     if (site.sitekey && !tsTok) { clear(msg).append(el("div", { class: "msg err", text: "Подтвердите проверку CAPTCHA" })); return; }
     try {
       const r = await api("POST", "login", { pass: pass.value, totp: totp.value, ts: tsTok });
-      csrf = r.csrf; pass.value = ""; totp.value = "";
+      csrf = r.csrf; await savePassword(pass.value); pass.value = ""; totp.value = "";
       if (tsId !== null && window.turnstile) { try { window.turnstile.remove(tsId); } catch (e) { /* widget already gone */ } }
       start();
     } catch (e) {
@@ -142,10 +153,17 @@ function showLogin(note) {
       if (tsId !== null && window.turnstile) { tsTok = ""; window.turnstile.reset(tsId); } // tokens are single-use
     }
   };
-  pass.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
-  totp.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
-  $app.append(el("div", { class: "login card" }, el("h3", { text: "MCP gateway" }), note ? el("div", { class: "msg", text: note }) : null, pass, totp, cap, el("button", { class: "pri", onclick: go, text: "Sign in" }), msg));
+  const form = el("form", { class: "login card", method: "post", action: "/ui/", onsubmit: (e) => { e.preventDefault(); go(); } },
+    el("h3", { text: "MCP gateway" }), note ? el("div", { class: "msg", text: note }) : null, user, pass, totp, cap, el("button", { class: "pri", type: "submit", text: "Войти" }), msg);
+  $app.append(form);
   pass.focus();
+}
+
+// the password manager files the password under this name
+function userField() { return el("input", { type: "text", name: "username", autocomplete: "username", value: "mcpgw", class: "hide", readonly: true, tabindex: "-1" }); }
+async function savePassword(password) {
+  if (!window.PasswordCredential) return; // other browsers take it from the submitted form
+  try { await navigator.credentials.store(new window.PasswordCredential({ id: "mcpgw", password })); } catch (e) { /* refused: nothing to do */ }
 }
 
 // ---------- shell ----------
@@ -160,6 +178,7 @@ function start() {
   };
   const draw = () => {
     if (loginTick) { clearInterval(loginTick); loginTick = null; }
+    sessionStorage.setItem("tab", tab);
     drawNav();
     clear(view);
     ({ files: viewFiles, pcs: viewPCs, logins: viewLogins, password: viewPassword, search: viewSearch, stats: viewStats, backups: viewBackups, audit: viewAudit })[tab](view);
@@ -407,14 +426,22 @@ const gb = (b) => (b / 1073741824).toFixed(b < 10737418240 ? 1 : 0) + " ГБ";
 async function viewPCs(host) {
   const note = el("div"), box = el("div"), filter = el("input", { placeholder: "поиск: ID, название, имя, пользователь, IP", size: 32 });
   let pcs = [], projects = [], sel = null, timer = null;
-  const pf = el("select", { onchange: () => draw() });
+  const chips = el("div", { class: "row" });
+  let proj = localStorage.getItem("pcProj") || "", latest = ""; // project filter: "" all, "-" none
+  let onlyOn = localStorage.getItem("pcOn") === "1";
+  let sortBy = null; // {col, dir}; null keeps the gateway's order: favourites, online, last seen
+  try { sortBy = JSON.parse(localStorage.getItem("pcSort")); } catch (e) { /* default order */ }
   const favOnly = el("input", { type: "checkbox", onchange: () => { localStorage.setItem("pcFav", favOnly.checked ? "1" : ""); draw(); } });
   favOnly.checked = localStorage.getItem("pcFav") === "1";
   const links = el("span");
-  host.append(note, el("div", { class: "card" }, el("div", { class: "row" }, el("b", { text: "Компьютеры удалённой помощи" }), filter, pf,
+  host.append(note, el("div", { class: "card" }, el("div", { class: "row" }, el("b", { text: "Компьютеры удалённой помощи" }), filter,
     el("label", {}, favOnly, " ★ избранные"),
-    el("button", { onclick: () => load(), text: "Обновить" }), el("span", { class: "sp" }), links)), box);
+    el("button", { onclick: () => load(), text: "Обновить" }), el("span", { class: "sp" }), links), chips), box);
   filter.addEventListener("input", () => draw());
+  filter.addEventListener("keydown", (e) => { // Enter opens the first match, Esc clears
+    if (e.key === "Escape") { filter.value = ""; draw(); }
+    if (e.key === "Enter") { const l = shown(); if (l.length) { sel = l[0].id; draw(); } }
+  });
   const drawLinks = (r) => clear(links).append(
     el("a", { href: "/dl/mcp016desk.exe", text: "программа" }), " · ", el("a", { href: "/dl/help.exe", text: "скрытая" }),
     ...(r.opapp ? [" · ", el("a", { href: "/ui/api/opapp", text: "приложение оператора" })] : []));
@@ -423,22 +450,75 @@ async function viewPCs(host) {
     try {
       const r = await api("GET", "pcs");
       if (!r.enabled) { clear(box).append(el("div", { class: "card mut", text: "Удалённая помощь на шлюзе не настроена (нет блока desk в config.json)." })); return; }
-      pcs = r.pcs; projects = r.projects || [];
+      pcs = r.pcs; projects = r.projects || []; latest = r.latest || "";
+      if (proj && proj !== "-" && !projects.includes(proj)) proj = "";
       drawLinks(r);
-      const keep = pf.value;
-      clear(pf).append(el("option", { value: "", text: "все проекты" }), ...projects.map((p) => el("option", { value: p, text: p })), el("option", { value: "-", text: "без проекта" }));
-      pf.value = [...pf.options].some((o) => o.value === keep) ? keep : "";
       draw();
     } catch (e) { flash(note, e.message, true); }
   }
-  function draw() {
+  const older = (p) => !!(latest && p.ver && p.ver.localeCompare(latest, undefined, { numeric: true }) < 0);
+  const pad = (id) => String(id).padStart(5, "0");
+  // columns: title and the value to sort by
+  const cols = [["", null], ["", null], ["ID", (p) => pad(p.id)], ["Компьютер", (p) => p.name || p.host || ""], ["Проект", (p) => p.project || ""],
+    ["Связь", (p) => p.online ? 0 : Math.round((Date.now() - Date.parse(p.last_seen)) / 1000)], ["IP", (p) => p.ip || ""], ["Система", (p) => p.os || ""],
+    ["Версия", (p) => p.ver || ""], ["Железо", (p) => (p.hw || {}).ram_mb || ""], ["Режим", (p) => (p.mode === "service" ? "служба" : "окно") + (p.elevated ? " админ" : " пользователь")]];
+  function shown() {
     const q = filter.value.trim().toLowerCase();
-    const list = pcs.filter((p) => (!favOnly.checked || p.fav) && (!pf.value ||(pf.value === "-" ? !p.project : p.project === pf.value)) && (!q || [String(p.id).padStart(5, "0"), p.name, p.project, p.host, p.user, p.ip, p.note, ...((p.hw || {}).ips || [])].join(" ").toLowerCase().includes(q)));
-    const on = pcs.filter((p) => p.online).length;
-    const t = el("table", {}, el("tr", {}, ...["", "", "ID", "Компьютер", "Проект", "Связь", "IP", "Система", "Железо", "Режим"].map((h) => el("th", { text: h }))));
+    const list = pcs.filter((p) => (!favOnly.checked || p.fav) && (!onlyOn || p.online) && (!proj || (proj === "-" ? !p.project : p.project === proj)) && (!q || [pad(p.id), fmtID(p.id), p.name, p.project, p.host, p.user, p.ip, p.note, p.ver, ...((p.hw || {}).ips || [])].join(" ").toLowerCase().includes(q)));
+    const col = sortBy && cols.find((c) => c[0] === sortBy.col);
+    if (col && col[1]) list.sort((a, b) => {
+      const x = col[1](a), y = col[1](b);
+      if (x === "" || y === "") return (x === "") - (y === ""); // empty values stay at the bottom either way
+      return sortBy.dir * String(x).localeCompare(String(y), "ru", { numeric: true });
+    });
+    return list;
+  }
+  const sortHead = ([title, key]) => {
+    if (!key) return el("th");
+    const dir = sortBy && sortBy.col === title ? sortBy.dir : 0;
+    return el("th", { class: "sort", title: "Сортировать: по возрастанию → по убыванию → обычный порядок", text: title + (dir > 0 ? " ▲" : dir < 0 ? " ▼" : ""), onclick: () => {
+      sortBy = !dir ? { col: title, dir: 1 } : dir > 0 ? { col: title, dir: -1 } : null;
+      localStorage.setItem("pcSort", JSON.stringify(sortBy));
+      draw();
+    } });
+  };
+  function drawChips() {
+    const n = (f) => pcs.filter(f).length;
+    const chip = (on, text, pick) => el("button", { class: "chip" + (on ? " on" : ""), onclick: () => { pick(); draw(); }, text });
+    const byProj = (v, label, count) => chip(proj === v, label + " " + count, () => { proj = v; localStorage.setItem("pcProj", v); });
+    clear(chips).append(el("span", { class: "mut", text: "Проект:" }), byProj("", "все", pcs.length),
+      ...projects.map((x) => [x, n((p) => p.project === x)]).filter(([x, c]) => c || proj === x).map(([x, c]) => byProj(x, x, c)),
+      byProj("-", "без проекта", n((p) => !p.project)), el("span", { class: "sp" }),
+      chip(onlyOn, "● только в сети " + n((p) => p.online), () => { onlyOn = !onlyOn; localStorage.setItem("pcOn", onlyOn ? "1" : ""); }));
+  }
+  // projectSelect: pick a project or type a new one; picked(name) gets the choice
+  function projectSelect(current, picked) {
+    const s = el("select", { title: "Проект компьютера" }, el("option", { value: "", text: "— без проекта —" }), ...projects.map((x) => el("option", { value: x, text: x })), el("option", { value: "+", text: "новый проект…" }));
+    s.value = current;
+    s.addEventListener("change", () => {
+      if (s.value === "+") {
+        const n = (prompt("Имя нового проекта (латиницей, например office-kzn). Раздел в базе знаний: projects/<имя>") || "").trim().toLowerCase();
+        if (!n) { s.value = current; return; }
+        if (![...s.options].some((o) => o.value === n)) s.insertBefore(el("option", { value: n, text: n }), s.lastChild);
+        s.value = n;
+      }
+      picked(s.value);
+    });
+    return s;
+  }
+  function draw() {
+    const list = shown();
+    const on = pcs.filter((p) => p.online).length, old = pcs.filter(older).length;
+    drawChips();
+    const t = el("table", {}, el("tr", {}, ...cols.map(sortHead)));
     for (const p of list) {
       const hw = p.hw || {};
-      const tr = el("tr", { class: sel === p.id ? "sel" : "", onclick: () => { sel = sel === p.id ? null : p.id; draw(); } },
+      const pj = projectSelect(p.project || "", async (v) => {
+        pj.blur();
+        try { await api("POST", "pcs", { op: "project", id: p.id, project: v }); flash(note, "Проект сохранён"); } catch (e) { flash(note, e.message, true); }
+        load();
+      });
+      const tr = el("tr", { class: "row-h" + (sel === p.id ? " sel" : ""), onclick: () => { sel = sel === p.id ? null : p.id; draw(); } },
         el("td", { class: "star" + (p.fav ? "" : " off"), title: p.fav ? "Убрать из избранного" : "В избранное", text: p.fav ? "★" : "☆", onclick: async (e) => {
           e.stopPropagation();
           try { await api("POST", "pcs", { op: "fav", id: p.id, on: !p.fav }); p.fav = !p.fav; draw(); } catch (er) { flash(note, er.message, true); }
@@ -447,20 +527,22 @@ async function viewPCs(host) {
         el("td", { class: "nw" }, el("b", { text: fmtID(p.id) }), p.unread ? el("span", { class: "badge", title: "Непрочитанные сообщения в чате", text: "✉" + p.unread }) : null,
           p.online && p.view_ok ? el("div", {}, el("button", { title: "Открыть экран компьютера", onclick: (e) => { e.stopPropagation(); openScreen(p.id); }, text: p.viewing ? "🖥 Экран (открыт)" : "🖥 Экран" })) : null),
         el("td", {}, p.name ? el("b", { text: p.name }) : el("div", { text: p.host || "?" }), el("div", { class: "mut", text: [p.name ? p.host : "", p.user, p.note].filter(Boolean).join(" · ") })),
-        el("td", { class: p.project ? "" : "mut", text: p.project || "—" }),
+        el("td", { onclick: (e) => e.stopPropagation() }, pj),
         el("td", {}, p.online ? el("div", { class: "ok", text: p.sessions ? "оператор работает" : p.paused ? "на паузе" : "в сети" }) : el("div", { text: "был " + ago(p.last_seen) }),
           el("div", { class: "mut", text: p.online ? "с " + localT(p.since) : localT(p.last_seen) })),
         el("td", {}, el("div", { text: p.ip || "" }), el("div", { class: "mut", text: (hw.ips || []).join(", ") })),
-        el("td", {}, el("div", { text: (p.os || "").replace("Windows ", "Win ") }), el("div", { class: "mut", text: "агент " + (p.ver || "?") })),
+        el("td", { text: (p.os || "").replace("Windows ", "Win ") }),
+        el("td", { class: "nw" }, el("div", { text: p.ver || "?" }),
+          older(p) ? el("div", { class: "bad", title: "На шлюзе лежит " + latest + (p.no_update ? "; автообновление для этого компьютера выключено" : ""), text: "устарела" }) : null),
         el("td", {}, el("div", { text: (hw.cpu || "—").replace(/\(R\)|\(TM\)|CPU|Processor/g, "").replace(/\s+/g, " ").trim() }),
           el("div", { class: "mut", text: hw.ram_mb ? Math.round(hw.ram_mb / 1024) + " ГБ ОЗУ" + (hw.cores ? " · " + hw.cores + " потоков" : "") : "" })),
         el("td", {}, el("div", { text: p.mode === "service" ? "служба" : "окно" }), el("div", { class: p.elevated ? "" : "mut", text: p.elevated ? "админ" : "пользователь" })));
       tr.style.cursor = "pointer";
       t.append(tr);
-      if (sel === p.id) t.append(el("tr", {}, el("td", { colspan: 10 }, details(p))));
+      if (sel === p.id) t.append(el("tr", {}, el("td", { colspan: cols.length }, details(p))));
     }
-    clear(box).append(el("div", { class: "card" },
-      el("div", { class: "mut", text: "Всего " + pcs.length + ", в сети " + on + ((q || pf.value) ? ", показано " + list.length : "") + ". Нажмите на строку, чтобы увидеть подробности." }),
+    clear(box).append(el("div", { class: "card tw" },
+      el("div", { class: "mut", text: "Всего " + pcs.length + ", в сети " + on + (list.length !== pcs.length ? ", показано " + list.length : "") + (latest ? ". Актуальная версия программы " + latest + (old ? ", устаревших: " + old : "") : "") + ". Нажмите на строку, чтобы увидеть подробности, на заголовок столбца — чтобы отсортировать." }),
       list.length ? t : el("div", { class: "mut", text: pcs.length ? "ничего не найдено" : "Пока ни один компьютер не подключался." })));
   }
   function details(p) {
@@ -490,20 +572,10 @@ async function viewPCs(host) {
     }
     const nm = el("input", { value: p.name || "", placeholder: "название, например «Бухгалтер Ольга»", size: 28, maxlength: 60 });
     const ni = el("input", { value: p.note || "", placeholder: "заметка: где стоит, что важно…", size: 34, maxlength: 200 });
-    const pj = el("select", {}, el("option", { value: "", text: "— без проекта —" }), ...projects.map((x) => el("option", { value: x, text: "проект " + x })), el("option", { value: "+", text: "новый проект…" }));
-    pj.value = p.project || "";
-    pj.addEventListener("change", () => {
-      if (pj.value !== "+") return;
-      const n = (prompt("Имя нового проекта (латиницей, например office-kzn). Раздел в базе знаний: projects/<имя>") || "").trim().toLowerCase();
-      if (!n) { pj.value = p.project || ""; return; }
-      if (![...pj.options].some((o) => o.value === n)) pj.insertBefore(el("option", { value: n, text: "проект " + n }), pj.lastChild);
-      pj.value = n;
-    });
     const saveLabels = async () => {
       try {
         if (nm.value.trim() !== (p.name || "")) await api("POST", "pcs", { op: "name", id: p.id, name: nm.value });
         if (ni.value.trim() !== (p.note || "")) await api("POST", "pcs", { op: "note", id: p.id, note: ni.value });
-        if (pj.value !== "+" && pj.value !== (p.project || "")) await api("POST", "pcs", { op: "project", id: p.id, project: pj.value });
         flash(note, "Сохранено"); load();
       } catch (e) { flash(note, e.message, true); }
     };
@@ -548,18 +620,21 @@ async function viewPCs(host) {
     inp.addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
     loadChat();
     const chatT = setInterval(() => { if (!log.isConnected) clearInterval(chatT); else loadChat(); }, 4000);
-    return el("div", {}, screen, el("h3", { text: "Чат" }), log, el("div", { class: "row" }, inp, el("button", { onclick: sendChat, text: "Отправить" })), t,
-      (hw.disks || []).length ? el("div", {}, el("h3", { text: "Диски" }), disks) : el("div", { class: "mut", text: "Подробности о железе появятся после подключения агента версии 0.2.2 и новее." }),
-      el("div", { class: "row" }, nm, pj, ni,
-        el("button", { class: "pri", onclick: saveLabels, text: "Сохранить" }),
-        el("span", { class: "sp" }),
-        el("button", { class: "dng", onclick: async () => {
-          if (!confirm("Забыть компьютер " + fmtID(p.id) + " (" + (p.name || p.host || "?") + ")? Он пропадёт из списка; если программу запустят снова, получит номер заново.")) return;
-          try { const r = await api("POST", "pcs", { op: "forget", id: p.id }); flash(note, r.message); sel = null; load(); } catch (e) { flash(note, e.message, true); }
-        }, text: "Забыть" })));
+    const labels = el("div", { class: "row" }, nm, ni,
+      el("button", { class: "pri", onclick: saveLabels, text: "Сохранить" }),
+      el("span", { class: "sp" }),
+      el("button", { class: "dng", onclick: async () => {
+        if (!confirm("Забыть компьютер " + fmtID(p.id) + " (" + (p.name || p.host || "?") + ")? Он пропадёт из списка; если программу запустят снова, получит номер заново.")) return;
+        try { const r = await api("POST", "pcs", { op: "forget", id: p.id }); flash(note, r.message); sel = null; load(); } catch (e) { flash(note, e.message, true); }
+      }, text: "Забыть" }));
+    return el("div", {}, labels, screen, el("h3", { text: "Чат" }), log, el("div", { class: "row" }, inp, el("button", { onclick: sendChat, text: "Отправить" })), t,
+      (hw.disks || []).length ? el("div", {}, el("h3", { text: "Диски" }), disks) : el("div", { class: "mut", text: "Подробности о железе появятся после подключения агента версии 0.2.2 и новее." }));
   }
   await load();
-  timer = setInterval(() => { if (sel === null) load(); else if (!host.isConnected) clearInterval(timer); }, 15000);
+  timer = setInterval(() => {
+    if (!host.isConnected) clearInterval(timer);
+    else if (sel === null && !(box.contains(document.activeElement) && document.activeElement.tagName === "SELECT")) load(); // not under an open list
+  }, 15000);
 }
 
 // ---------- password ----------
@@ -574,13 +649,14 @@ function viewPassword(host) {
     if (p1.value !== p2.value) return err("Новые пароли не совпадают");
     try {
       const r = await api("POST", "password", { current: cur.value, new: p1.value });
+      await savePassword(p1.value);
       cur.value = p1.value = p2.value = "";
       clear(msg).append(el("div", { class: "msg", text: r.message }));
     } catch (e) { err(e.message); }
   };
   for (const i of [cur, p1, p2]) { i.style.width = "100%"; i.style.margin = ".3rem 0"; i.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); }); }
-  const box = el("div", { class: "card" }, el("h3", { text: "Смена пароля" }), cur, p1, p2,
-    el("div", { class: "row" }, el("button", { class: "pri", onclick: go, text: "Сменить пароль" })), msg,
+  const box = el("form", { class: "card", onsubmit: (e) => e.preventDefault() }, el("h3", { text: "Смена пароля" }), userField(), cur, p1, p2,
+    el("div", { class: "row" }, el("button", { class: "pri", type: "button", onclick: go, text: "Сменить пароль" })), msg,
     el("div", { class: "mut", text: "Пароль для входа в веб-интерфейс и для подключения MCP-клиентов. Уже подключённые клиенты (например, Claude) продолжат работать. Другие открытые сеансы веб-интерфейса будут завершены." }));
   box.style.maxWidth = "28rem";
   host.append(box);

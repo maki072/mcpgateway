@@ -50,13 +50,26 @@ func olderVer(a, b string) bool {
 	return false
 }
 
+// exeVer is the version of the client exe the gateway serves now; "" if there is none.
+func (h *deskHub) exeVer() string {
+	bin, sum, err := h.binary(false)
+	if err != nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.verSum != sum {
+		h.verSum, h.verExe = sum, exeVersion(bin)
+	}
+	return h.verExe
+}
+
 // autoUpdateDue says whether this connection has to be updated now, and to which version.
 func (h *deskHub) autoUpdateDue(lv *deskLive) (from, to string) {
 	if h.cfg.NoAutoUpdate {
 		return "", ""
 	}
-	bin, sum, err := h.binary(false)
-	if err != nil {
+	if h.exeVer() == "" {
 		return "", ""
 	}
 	lv.mu.Lock()
@@ -65,9 +78,6 @@ func (h *deskHub) autoUpdateDue(lv *deskLive) (from, to string) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.verSum != sum {
-		h.verSum, h.verExe = sum, exeVersion(bin)
-	}
 	ag := h.agents[lv.id]
 	if busy || ag == nil || h.live[lv.id] != lv || ag.NoUpdate || !olderVer(ag.Ver, h.verExe) || h.updTried[lv.id] == h.verExe {
 		return "", ""

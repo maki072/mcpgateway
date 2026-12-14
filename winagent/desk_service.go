@@ -325,6 +325,7 @@ func (h *deskService) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- 
 	stop := make(chan struct{})
 	go d.keepAwake(stop)
 	go d.serviceCmds(ctx)
+	go serviceTrays.keep(ctx, exe)
 	go func() { // keep the status file for the window fresh
 		for {
 			d.writeServiceStatus()
@@ -434,10 +435,13 @@ func cmdDesk(conf *DeskConf, args []string) error {
 		go d.keepAwake(stop)
 		done := make(chan struct{})
 		go func() { d.run(link, *takeover); close(done) }()
+		trayDone := make(chan struct{})
+		go func() { d.windowTray(link); close(trayDone) }()
 		toService := ui.loop(link)
 		stopLink()
 		close(stop)
 		<-done
+		<-trayDone // takes the icon away
 		if !toService {
 			return nil
 		}

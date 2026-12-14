@@ -14,6 +14,9 @@ import (
 // fakeSSH stands in for the ssh binary; the device's address picks how it behaves.
 func fakeSSH(args []string) int {
 	batch, master := slices.Contains(args, "BatchMode=yes"), slices.Contains(args, "-N")
+	if batch && slices.Contains(args, "-tt") { // a shell as one more channel: no command after the address
+		batch = false
+	}
 	if batch { // a command on a channel of its own: ... addr command
 		addr, cmd := args[len(args)-2], args[len(args)-1]
 		switch addr {
@@ -42,6 +45,9 @@ func fakeSSH(args []string) int {
 		time.Sleep(time.Hour)
 	}
 	prompt := "(QSW-3310-test) #"
+	if addr == "rgos" {
+		prompt = "QSW-6910#"
+	}
 	if addr == "qsr" {
 		prompt = "router#"
 	}
@@ -70,9 +76,26 @@ func fakeSSH(args []string) int {
 		cmd := string(line)
 		line = line[:0]
 		if cmd == "" { // the Enter sent at sign-in is answered late: a stale prompt in front of the first command
-			if first {
+			if first && addr != "rgos" {
 				first = false
 				go func() { time.Sleep(2200 * time.Millisecond); fmt.Print("\r\n" + prompt + " ") }()
+			}
+			continue
+		}
+		if addr == "rgos" { // configuration modes that last as long as the shell
+			time.Sleep(100 * time.Millisecond)
+			switch {
+			case cmd == "configure terminal":
+				prompt = "QSW-6910(config)#"
+			case strings.HasPrefix(cmd, "vlan "):
+				prompt = "QSW-6910(config-vlan)#"
+			case cmd == "end":
+				prompt = "QSW-6910#"
+			}
+			if cmd == "bad" {
+				fmt.Print(cmd + "\r\n% Invalid input\r\n" + prompt)
+			} else {
+				fmt.Print(cmd + "\r\nran " + cmd + "\r\n" + prompt)
 			}
 			continue
 		}

@@ -20,7 +20,7 @@ import (
 	"github.com/jchv/go-webview2"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 var (
 	base string // https://gateway (no trailing slash)
@@ -116,10 +116,13 @@ func main() {
 	}
 
 	w, h := 1280, 800
-	title := "mcp016 — оператор"
-	if strings.HasPrefix(page, "/ui/view") {
+	title := mainTitle
+	screen := strings.HasPrefix(page, "/ui/view")
+	if screen {
 		w, h = 1400, 900
 		title = "mcp016 — экран"
+	} else if alreadyRunning() {
+		return
 	}
 	wv = webview2.NewWithOptions(webview2.WebViewOptions{
 		AutoFocus: true,
@@ -179,6 +182,9 @@ func main() {
 		wv.SetHtml(askPage)
 	} else {
 		wv.Navigate(base + page)
+	}
+	if !screen {
+		keepInTray(hwnd)
 	}
 	installHook(hwnd)
 	defer removeHook()

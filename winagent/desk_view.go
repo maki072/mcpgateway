@@ -461,11 +461,15 @@ func (d *Desk) chatFromOperator(text string) {
 	d.addLog("chat-op", text)
 	d.chatNew.Store(true)
 	d.changed()
-	if d.service { // the window may be closed: a message box on the user's screen
-		go d.sendMessage("Сообщение оператора", text+"\n\nОтветить можно в окне «Удалённая помощь» (ярлык на рабочем столе).", mbIconInfo, 10*time.Minute, false)
-	} else {
+	if !d.service { // the tray icon offers the answer window
 		flashConsole()
+		return
 	}
+	if sid, err := d.userSession(); err == nil && serviceTrays.running(sid) {
+		return
+	}
+	// no icon there (the sign-in screen, say): a plain message box
+	go d.sendMessage("Сообщение оператора", text+"\n\nОтветить можно в окне «Удалённая помощь» (ярлык на рабочем столе).", mbIconInfo, 10*time.Minute, false)
 }
 
 // sendChat sends what the user typed (or call=true: "call the operator") to the gateway.

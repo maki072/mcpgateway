@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -50,12 +51,83 @@ func shEchoKey(line string) string {
 }
 
 type devShell struct {
-	in  io.Writer
-	cmd sync.Mutex // one command at a time
+	in   io.Writer
+	cmd  sync.Mutex    // one command at a time
+	proc *exec.Cmd     // set when the shell is a channel on the master connection, not the connection itself
+	done chan struct{} // closed when the shell's ssh exits
 
-	mu   sync.Mutex
-	buf  []byte
-	last time.Time // of the last output
+	mu     sync.Mutex
+	buf    []byte
+	last   time.Time // of the last output
+	o      shOpts
+	prompt string // the last one seen
+}
+
+// shOpts is how the CLI of this device is read; zero values mean the defaults.
+type shOpts struct {
+	prompt, pager, confirm *regexp.Regexp
+	noPager                bool
+	newline                string
+	idle                   time.Duration
+}
+
+func (p dlParams) shOpts() shOpts {
+	o := shOpts{noPager: p.Pager == "none", newline: map[string]string{"crlf": "\r\n", "lf": "\n"}[p.Newline],
+		idle: time.Duration(p.IdleTimeoutSec) * time.Second}
+	compile := func(s string) *regexp.Regexp {
+		if s == "" {
+			return nil
+		}
+		re, _ := regexp.Compile(s) // validated before it was stored
+		return re
+	}
+	o.prompt, o.pager, o.confirm = compile(p.PromptRegex), compile(p.PagerRegex), compile(p.ConfirmRegex)
+	return o
+}
+
+func (o shOpts) filled() shOpts {
+	if o.prompt == nil {
+		o.prompt = shPromptRe
+	}
+	if o.pager == nil {
+		o.pager = shMoreRe
+	}
+	if o.confirm == nil {
+		o.confirm = shConfirmRe
+	}
+	if o.newline == "" {
+		o.newline = "\r"
+	}
+	return o
+}
+
+func (s *devShell) setOpts(o shOpts) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.o = o
+}
+
+func (s *devShell) opts() shOpts {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.o.filled()
+}
+
+func (s *devShell) lastPrompt() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.prompt
+}
+
+func (s *devShell) setPrompt(p string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prompt = p
+}
+
+// atPrompt: the screen ends with a prompt.
+func (s *devShell) atPrompt(out []byte) bool {
+	return s.opts().prompt.MatchString(shAnsiRe.ReplaceAllString(lastLine(out), ""))
 }
 
 // Write collects the device's output (ssh's stdout).
@@ -98,7 +170,8 @@ func (s *devShell) run(ctx context.Context, line string, done <-chan struct{}) (
 	s.mu.Unlock()
 	key := shEchoKey(line)
 	echoed := key == ""
-	if _, err := io.WriteString(s.in, line+"\r"); err != nil {
+	o := s.opts()
+	if _, err := io.WriteString(s.in, line+o.newline); err != nil {
 		return "", "", "", errors.New("the shell is closed")
 	}
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -119,18 +192,21 @@ func (s *devShell) run(ctx context.Context, line string, done <-chan struct{}) (
 		echoed = echoed || strings.Contains(shSquash(string(b[:min(len(b), 8192+2*len(line))])), key)
 		tail := shAnsiRe.ReplaceAllString(lastLine(b), "")
 		switch {
-		case shMoreRe.MatchString(tail): // pager: ask for the next page
+		case !o.noPager && o.pager.MatchString(tail): // pager: ask for the next page
 			s.mu.Lock()
-			if loc := shMoreRe.FindIndex(s.buf); loc != nil {
+			if loc := o.pager.FindIndex(s.buf); loc != nil {
 				s.buf = s.buf[:loc[0]]
 			}
 			s.mu.Unlock()
 			_, _ = io.WriteString(s.in, " ")
 		case silent < shQuiet || len(b) == 0 || (!echoed && silent < shNoEcho):
-		case shPromptRe.MatchString(tail) && strings.ContainsAny(string(b), "\r\n"):
+		case o.prompt.MatchString(tail) && strings.ContainsAny(string(b), "\r\n"):
+			s.setPrompt(strings.TrimSpace(tail))
 			return shClean(string(b[:len(b)-len(lastLine(b))]), line), strings.TrimSpace(tail), "", nil
-		case (silent > shConfirm && shConfirmRe.MatchString(tail)) || (silent > shAsk && shAskRe.MatchString(tail)):
+		case (silent > shConfirm && o.confirm.MatchString(tail)) || (silent > shAsk && shAskRe.MatchString(tail)):
 			return shClean(string(b), line), "", "waiting_for_input: the device asks a question, send the answer as the next command", nil
+		case o.idle > 0 && silent > o.idle && len(b) > 0:
+			return shClean(string(b), line), "", "no prompt, the device is silent (idle_timeout_sec)", nil
 		}
 	}
 }

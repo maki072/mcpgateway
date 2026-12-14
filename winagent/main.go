@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	version = "0.3.4"
+	version = "0.4.0"
 	// verMark lets the gateway read which version the exe it serves is (automatic updates).
 	verMark = "MCPWINVER=" + version + ";"
 	svcName = "mcpwin"
@@ -48,7 +48,7 @@ func main() {
 	}
 	self, _ := os.Executable()
 	conf, cerr := readDeskConf(self)
-	if len(os.Args) < 2 || os.Args[1] == "desk" || os.Args[1] == "desk-service" || strings.HasPrefix(os.Args[1], "-") {
+	if len(os.Args) < 2 || os.Args[1] == "desk" || os.Args[1] == "desk-service" || os.Args[1] == "desk-tray" || strings.HasPrefix(os.Args[1], "-") {
 		if conf == nil {
 			if cerr != nil {
 				fmt.Fprintln(os.Stderr, "mcp016desk: configuration:", cerr)
@@ -63,6 +63,8 @@ func main() {
 		var err error
 		if len(os.Args) >= 2 && os.Args[1] == "desk-service" {
 			err = cmdDeskService(conf)
+		} else if len(os.Args) >= 2 && os.Args[1] == "desk-tray" {
+			err = cmdDeskTray(conf)
 		} else {
 			args := os.Args[1:]
 			if len(args) > 0 && args[0] == "desk" {

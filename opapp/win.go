@@ -141,19 +141,29 @@ func fill(dst []uint16, s string) {
 	copy(dst, u)
 }
 
-func notify(hwnd uintptr, title, text string) {
-	trayMu.Lock()
-	defer trayMu.Unlock()
-	icon, _, _ := pLoadIco.Call(0, 32516) // IDI_INFORMATION
-	d := notifyIconData{HWnd: hwnd, UID: 1, HIcon: icon}
+// trayIcon adds the icon if it is not there yet (trayMu held) and returns its description.
+func trayIcon(hwnd uintptr) notifyIconData {
+	d := notifyIconData{HWnd: hwnd, UID: 1, HIcon: ownIcon(), UFlags: 0x1 | 0x2 | 0x4, UCallbackMessage: wmTray} // message, icon, tip
 	d.CbSize = uint32(unsafe.Sizeof(d))
-	fill(d.SzTip[:], "mcp016 — оператор")
+	fill(d.SzTip[:], mainTitle)
 	if !trayOn {
-		d.UFlags = 0x2 | 0x4 // NIF_ICON | NIF_TIP
 		pNotify.Call(0, uintptr(unsafe.Pointer(&d)))
 		trayOn, trayWnd = true, hwnd
 	}
-	d.UFlags = 0x2 | 0x4 | 0x10 // + NIF_INFO
+	return d
+}
+
+func addTray(hwnd uintptr) {
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	trayIcon(hwnd)
+}
+
+func notify(hwnd uintptr, title, text string) {
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	d := trayIcon(hwnd)
+	d.UFlags |= 0x10 // NIF_INFO
 	fill(d.SzInfoTitle[:], title)
 	fill(d.SzInfo[:], text)
 	d.DwInfoFlags = 1 // NIIF_INFO

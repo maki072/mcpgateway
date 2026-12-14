@@ -222,7 +222,11 @@ func decode(raw json.RawMessage, v any) error {
 		}
 		// Some clients send numbers and booleans as strings when the schema they hold is stale: coerce that field and retry.
 		var te *json.UnmarshalTypeError
-		if !errors.As(err, &te) || te.Value != "string" || te.Field == "" || strings.Contains(te.Field, ".") {
+		var field string
+		if errors.As(err, &te) {
+			field = strings.TrimPrefix(te.Field, "connParams.") // an embedded struct shows up in the path
+		}
+		if te == nil || te.Value != "string" || field == "" || strings.Contains(field, ".") {
 			return fmt.Errorf("invalid arguments: %w", err)
 		}
 		var m map[string]json.RawMessage
@@ -230,20 +234,20 @@ func decode(raw json.RawMessage, v any) error {
 			return fmt.Errorf("invalid arguments: %w", err)
 		}
 		var sv string
-		if json.Unmarshal(m[te.Field], &sv) != nil {
+		if json.Unmarshal(m[field], &sv) != nil {
 			return fmt.Errorf("invalid arguments: %w", err)
 		}
 		sv = strings.TrimSpace(sv)
 		var probe any
 		if json.Unmarshal([]byte(sv), &probe) != nil {
-			return fmt.Errorf("invalid arguments: field %s: expected %s", te.Field, te.Type)
+			return fmt.Errorf("invalid arguments: field %s: expected %s", field, te.Type)
 		}
 		switch probe.(type) {
 		case float64, bool, []any: // e.g. region "[10,20,300,200]"
 		default:
-			return fmt.Errorf("invalid arguments: field %s: expected %s", te.Field, te.Type)
+			return fmt.Errorf("invalid arguments: field %s: expected %s", field, te.Type)
 		}
-		m[te.Field] = json.RawMessage(sv)
+		m[field] = json.RawMessage(sv)
 		raw, _ = json.Marshal(m)
 	}
 	return errors.New("invalid arguments")

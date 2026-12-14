@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.8.5:
-`e75c0ecdb0ef0339c2de78d883f73237dfe320b4fb7f419ab2ca462aa30a84ba`
+Expected SHA-256 for v0.9.1:
+`6b2f1b20457e32560411b5490f10cffbb7a18fdcdbe52177cedfc0c61d7b2c94`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,18 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.9.1 + mcpwin 0.4.0 + mcp016op 1.1.0
+- Web UI, computers: project chips with counts and «only online», the project is picked right in the row, columns sort on a click (ascending, descending, default order), a «version» column marks PCs older than the client the gateway serves; Enter in the search opens the first match.
+- Web UI: new look; the sign-in and password forms are real forms, so the browser offers to save the password.
+- mcp016desk (normal and hidden): a tray icon. A message from the operator opens a small window with an answer field. With the service the icon runs in the user's session with the user's rights (`desk-tray`); on the sign-in screen the message box stays.
+- mcp016op: a tray icon; closing the main window hides it there, «Выход» in the icon's menu ends the program; a second start brings the running window up.
+
+### v0.9.0
+- Device logins: the assistant chooses how to talk to a device, at `login op=request` or on an open session with the new `op=set` (no new password): `mode=auto|shell|exec`, `profile`, `pty`, `term`, `cols`/`rows`, `prompt_regex`, `pager`/`pager_regex`, `confirm_regex`, `newline`, `kex`/`host_key_algs`/`ciphers`/`macs`, timeouts. `op=status` shows what is in effect.
+- Profiles `qtech-rgos`, `qtech-fastpath`, `qtech-qsr`, `linux`; the config may add or replace them (`login_profiles`) and bind addresses to them (`login_targets`). A target found to need a shell is remembered (`devlogin_shell_targets.json` next to the state file; `mode=exec` forgets it).
+- In `auto`, `configure terminal` or `vlan database` in write mode moves the login to a shell, so the configuration mode survives between calls (Qtech QSW-6910, RGOS).
+- Shell mode: `stdin` lines are typed one by one (up to 200; stops at an error, question or timeout). Commands that change a switch need `mode=write`, `reload`/`erase`/`delete` also `allow_disruptive`; in configuration mode a read call may only `show`/`exit`/`end` (before, it sent `end` itself).
 
 ### v0.8.5
 - Device logins to CLIs that ignore a command sent on a channel of its own (Qtech QSW-3310, FASTPATH: only the prompt and exit 255, or silence): before the first command the gateway tries a harmless `echo` and, if the device does not run it, signs in again with an interactive shell. `login op=request ... shell=true` asks for that shell from the start.

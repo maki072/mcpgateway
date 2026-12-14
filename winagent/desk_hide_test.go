@@ -86,7 +86,7 @@ func TestHideViewAndChat(t *testing.T) {
 		t.Fatalf("title %q", title)
 	}
 	// new user-facing code must use wrap()/wrapHost(), never the name or address directly
-	for _, f := range []string{"desk_view.go", "desk_ui_chat.go"} {
+	for _, f := range []string{"desk_view.go", "desk_ui_chat.go", "desk_tray.go"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

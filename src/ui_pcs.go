@@ -167,7 +167,7 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 		pl = append(pl, p)
 	}
 	sort.Strings(pl)
-	writeJSON(w, 200, map[string]any{"enabled": true, "pcs": out, "projects": pl, "download": "/dl/mcp016desk.exe", "view": h.cfg.ViewBinary != "", "opapp": h.cfg.OpBinary != ""})
+	writeJSON(w, 200, map[string]any{"enabled": true, "pcs": out, "projects": pl, "latest": h.exeVer(), "download": "/dl/mcp016desk.exe", "view": h.cfg.ViewBinary != "", "opapp": h.cfg.OpBinary != ""})
 }
 
 // uiPassword changes the passphrase: needs the current one; other web sessions are signed out.
