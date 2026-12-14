@@ -64,20 +64,20 @@ func selftest() int {
 				}
 			}
 			e.toNV12(f)
-			b, k, err := e.encode(i == 0)
+			pics, err := e.encode(i == 0)
 			if err != nil {
 				fmt.Println("  encode:", err)
 				break
 			}
-			if len(b) > 0 {
+			for _, p := range pics {
 				frames++
-				total += len(b)
+				total += len(p.data)
 				if first == nil {
-					first = b
+					first = p.data
 				}
-			}
-			if k {
-				keys++
+				if p.key {
+					keys++
+				}
 			}
 		}
 		el := time.Since(t)

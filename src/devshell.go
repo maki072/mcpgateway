@@ -1,9 +1,9 @@
 package main
 
-// Shell mode of a device login. Some devices (switch and router firmware) refuse a session channel on an
-// authenticated connection ("open failed: administratively prohibited"), so ssh's connection sharing
-// cannot run commands there. For them the connection itself opens one interactive shell and commands are
-// typed into it, the output being read up to the next prompt.
+// Shell mode of a device login. Some devices (switch and router firmware) cannot run a command on a channel of
+// its own: they refuse the channel ("open failed: administratively prohibited"), ignore the command and hang, or
+// close it with only their prompt. For them the connection itself opens one interactive shell and commands are
+// typed into it, the output being read from the command's echo up to the next prompt.
 
 import (
 	"context"
@@ -20,9 +20,34 @@ var (
 	shAskRe    = regexp.MustCompile(`(?i)([?:\]]|\(y(es)?/n(o)?\)) ?$`)
 	shMoreRe   = regexp.MustCompile(`(?i) ?-{2,} ?more ?-{2,}[^\n]{0,40}$`)
 	shAnsiRe   = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]|\x1b[()=>][A-Z0-9]?`)
+	// a yes/no question: nothing else can follow it, so it is returned sooner than a line merely ending in ? or :
+	shConfirmRe = regexp.MustCompile(`(?i)(\(y(es)?[/|]no?\)|\[(confirm|y/n|yes/no)\]|are you sure[^\r\n]*)[ ?:.]*$`)
+	shCliErrRe  = regexp.MustCompile(`(?im)^\s*(% ?(invalid|incomplete|unknown|ambiguous|unrecognized)|error:|command not found|incomplete command)`)
 )
 
 const shQuiet = 700 * time.Millisecond // a prompt counts once the device has been silent this long
+
+var (
+	shNoEcho  = 8 * time.Second // a device that does not echo: take the prompt after this much silence
+	shConfirm = 1500 * time.Millisecond
+	shAsk     = 5 * time.Second
+)
+
+// shSquash drops spaces and control characters, so a redrawn or wrapped echo still compares equal.
+func shSquash(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r <= 32 {
+			return -1
+		}
+		return r
+	}, shAnsiRe.ReplaceAllString(s, ""))
+}
+
+// shEchoKey is what identifies the echo of a typed line.
+func shEchoKey(line string) string {
+	k := []rune(shSquash(line))
+	return string(k[:min(len(k), 20)])
+}
 
 type devShell struct {
 	in  io.Writer
@@ -62,9 +87,17 @@ func (s *devShell) peek() (out []byte, silent time.Duration) {
 func (s *devShell) run(ctx context.Context, line string, done <-chan struct{}) (out, prompt, note string, err error) {
 	s.cmd.Lock()
 	defer s.cmd.Unlock()
+	// let late output (the prompt after sign-in, the tail of the previous command) arrive, then drop it
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if _, silent := s.peek(); silent >= 300*time.Millisecond {
+			break
+		}
+	}
 	s.mu.Lock()
 	s.buf = s.buf[:0]
 	s.mu.Unlock()
+	key := shEchoKey(line)
+	echoed := key == ""
 	if _, err := io.WriteString(s.in, line+"\r"); err != nil {
 		return "", "", "", errors.New("the shell is closed")
 	}
@@ -82,6 +115,8 @@ func (s *devShell) run(ctx context.Context, line string, done <-chan struct{}) (
 		case <-tick.C:
 		}
 		b, silent := s.peek()
+		// until the echo shows up, a prompt on the screen is an old one, not the end of this command
+		echoed = echoed || strings.Contains(shSquash(string(b[:min(len(b), 8192+2*len(line))])), key)
 		tail := shAnsiRe.ReplaceAllString(lastLine(b), "")
 		switch {
 		case shMoreRe.MatchString(tail): // pager: ask for the next page
@@ -91,16 +126,16 @@ func (s *devShell) run(ctx context.Context, line string, done <-chan struct{}) (
 			}
 			s.mu.Unlock()
 			_, _ = io.WriteString(s.in, " ")
-		case silent < shQuiet || len(b) == 0:
+		case silent < shQuiet || len(b) == 0 || (!echoed && silent < shNoEcho):
 		case shPromptRe.MatchString(tail) && strings.ContainsAny(string(b), "\r\n"):
 			return shClean(string(b[:len(b)-len(lastLine(b))]), line), strings.TrimSpace(tail), "", nil
-		case silent > 5*time.Second && shAskRe.MatchString(tail):
-			return shClean(string(b), line), "", "the device waits for an answer: send it as the next command", nil
+		case (silent > shConfirm && shConfirmRe.MatchString(tail)) || (silent > shAsk && shAskRe.MatchString(tail)):
+			return shClean(string(b), line), "", "waiting_for_input: the device asks a question, send the answer as the next command", nil
 		}
 	}
 }
 
-// shClean removes terminal control sequences and the echoed command.
+// shClean removes terminal control sequences and everything up to the echoed command.
 func shClean(s, echo string) string {
 	s = shAnsiRe.ReplaceAllString(s, "")
 	var out []string
@@ -122,8 +157,13 @@ func shClean(s, echo string) string {
 		}
 		out = append(out, string(r))
 	}
-	if len(out) > 0 && echo != "" && strings.Contains(out[0], echo[:min(len(echo), 20)]) {
-		out = out[1:]
+	if key := shEchoKey(echo); key != "" { // a stale prompt may precede the echo
+		for i := range min(len(out), 5) {
+			if strings.Contains(shSquash(out[i]), key) {
+				out = out[i+1:]
+				break
+			}
+		}
 	}
 	return strings.Trim(strings.Join(out, "\n"), "\n")
 }

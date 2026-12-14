@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.8.4:
-`43b0a3d76cebaa1e344d91c66ce79df96c7282e9c6a218636c44fd2ea906a9a3`
+Expected SHA-256 for v0.8.5:
+`e75c0ecdb0ef0339c2de78d883f73237dfe320b4fb7f419ab2ca462aa30a84ba`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,13 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.8.5
+- Device logins to CLIs that ignore a command sent on a channel of its own (Qtech QSW-3310, FASTPATH: only the prompt and exit 255, or silence): before the first command the gateway tries a harmless `echo` and, if the device does not run it, signs in again with an interactive shell. `login op=request ... shell=true` asks for that shell from the start.
+- Shell mode no longer returns at a prompt left over from sign-in: it waits for the command's echo first. A result says `exit 0 (shell)`, or `exit 1 (shell)` on a CLI error message; a yes/no question is returned as `waiting_for_input` after 1.5 s.
+
+### `mcp016view` 1.0.4
+- Screen: when the hardware encoder fell behind and caught up, two coded frames went to the browser as one; the decoder takes one at a time. Each frame is now sent separately.
 
 ### v0.8.4
 - Screen page: when the PC shows no pointer (Windows hides it on a machine with no mouse, typical for servers), the operator's own pointer stays visible instead of none at all.

@@ -404,38 +404,42 @@ func (e *mfEnc) pull() ([]byte, bool, bool, error) {
 	return nil, false, false, errors.New("encoder keeps changing its output format")
 }
 
-// encode feeds one frame (already converted to e.nv12) and returns what the encoder has ready (may be nothing yet).
-func (e *mfEnc) encode(forceKey bool) ([]byte, bool, error) {
+// picture is one coded frame. The viewer's decoder takes exactly one per chunk: they are never joined.
+type picture struct {
+	data []byte
+	key  bool
+}
+
+// encode feeds one frame (already converted to e.nv12) and returns what the encoder has ready: nothing yet,
+// one picture, or several when an asynchronous encoder catches up.
+func (e *mfEnc) encode(forceKey bool) ([]picture, error) {
 	if forceKey {
 		e.setAPI(&apiForceKey, 19, 1)
 	}
+	var out []picture
 	if !e.async {
 		s, err := e.sample()
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		r := comCall(e.mft, 24, 0, s, 0) // ProcessInput
 		release(s)
 		if failed(r) && uint32(r) != mfENotAccepting {
-			return nil, false, hrErr("ProcessInput", r)
+			return nil, hrErr("ProcessInput", r)
 		}
-		var data []byte
-		key := false
 		for {
 			b, k, ok, err := e.pull()
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if !ok {
 				break
 			}
-			data, key = append(data, b...), key || k
+			out = append(out, picture{b, k})
 		}
-		return data, key, nil
+		return out, nil
 	}
 	// asynchronous (hardware): input only after METransformNeedInput, output after METransformHaveOutput
-	var data []byte
-	key := false
 	fed := false
 	feed := func() error {
 		s, err := e.sample()
@@ -453,7 +457,7 @@ func (e *mfEnc) encode(forceKey bool) ([]byte, bool, error) {
 	if e.credits > 0 {
 		e.credits--
 		if err := feed(); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	deadline := time.Now().Add(250 * time.Millisecond)
@@ -461,14 +465,14 @@ func (e *mfEnc) encode(forceKey bool) ([]byte, bool, error) {
 		var ev uintptr
 		r := comCall(e.events, 3, 1, uintptr(unsafe.Pointer(&ev))) // GetEvent(MF_EVENT_FLAG_NO_WAIT)
 		if uint32(r) == mfENoEvents {
-			if fed && len(data) > 0 {
+			if fed && len(out) > 0 {
 				break
 			}
 			time.Sleep(time.Millisecond)
 			continue
 		}
 		if failed(r) {
-			return nil, false, hrErr("GetEvent", r)
+			return nil, hrErr("GetEvent", r)
 		}
 		var typ uint32
 		comCall(ev, 33, uintptr(unsafe.Pointer(&typ))) // GetType
@@ -477,28 +481,26 @@ func (e *mfEnc) encode(forceKey bool) ([]byte, bool, error) {
 		case meNeedInput:
 			if !fed {
 				if err := feed(); err != nil {
-					return nil, false, err
+					return nil, err
 				}
 			} else {
 				e.credits++
-				if len(data) > 0 || e.credits > 0 {
-					return data, key, nil // the encoder buffers: its output comes with a later frame
-				}
+				return out, nil // the encoder buffers: its output comes with a later frame
 			}
 		case meHaveOutput:
 			b, k, ok, err := e.pull()
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if ok {
-				data, key = append(data, b...), key || k
+				out = append(out, picture{b, k})
 			}
 		}
 	}
 	if !fed {
-		return nil, false, errors.New("кодировщик не принимает кадры")
+		return nil, errors.New("кодировщик не принимает кадры")
 	}
-	return data, key, nil
+	return out, nil
 }
 
 // toNV12 converts BGRA to NV12 (BT.709, limited range) into e.nv12, in parallel bands.

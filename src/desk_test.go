@@ -24,6 +24,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "-F" { // the test binary also plays ssh and the device (devshell_login_test.go)
+		os.Exit(fakeSSH(os.Args[1:]))
+	}
 	if code, ok := runHelper(os.Args[1:]); ok { // the test binary doubles as ssh's ProxyCommand and SSH_ASKPASS
 		os.Exit(code)
 	}

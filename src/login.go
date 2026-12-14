@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,6 +95,7 @@ type devLogin struct {
 	dir             string    // ssh: private temp dir with the control and askpass sockets
 	shell           *devShell // set when the device runs commands only in one interactive shell (devshell.go)
 	useShell        bool
+	probed          bool // it is known whether the device runs commands on channels of their own
 	master          *exec.Cmd
 	done            chan struct{} // closed when the master exits
 	origin          string        // web: scheme://host[:port]
@@ -241,6 +243,7 @@ type loginArgs struct {
 	// ssh
 	Elevate string `json:"elevate"`
 	OTP     bool   `json:"otp"`
+	Shell   bool   `json:"shell"` // the device takes commands only in an interactive shell
 	Minutes int    `json:"minutes"`
 	// status
 	WaitSec int `json:"wait_sec"`
@@ -303,6 +306,10 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 		if x.Elevate != "" && x.Elevate != "sudo" && x.Elevate != "su" {
 			return "", errors.New(`elevate must be "sudo" or "su"`)
 		}
+		if x.Shell && x.Elevate != "" {
+			return "", errors.New("shell=true does not go with elevate")
+		}
+		d.useShell = x.Shell
 		host, port := x.Target, 22
 		if h, ok := a.cfg.Hosts[x.Target]; ok && d.viaID == 0 {
 			host, port = h.Addr, h.Port
@@ -337,8 +344,8 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 		}
 		d.Target, d.Elevate, d.OTP, d.addr, d.port = x.Target, x.Elevate, x.OTP, ip.String(), port
 	case "web":
-		if x.Elevate != "" || x.OTP {
-			return "", errors.New("elevate/otp are for kind=ssh")
+		if x.Elevate != "" || x.OTP || x.Shell {
+			return "", errors.New("elevate/otp/shell are for kind=ssh")
 		}
 		u, err := url.Parse(x.Target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !validHost(u.Hostname()) || u.User != nil {
@@ -720,7 +727,9 @@ func (a *App) dlSSHStart(d *devLogin) error {
 			ready := false
 			if sh != nil { // the device prints only after authentication
 				out, silent := sh.peek()
-				ready = len(out) > 0 && silent > 1500*time.Millisecond
+				// wait for the prompt: the banner may pause before it (5s: a prompt we do not recognize)
+				atPrompt := shPromptRe.MatchString(shAnsiRe.ReplaceAllString(lastLine(out), ""))
+				ready = len(out) > 0 && silent > 1500*time.Millisecond && (atPrompt || silent > 5*time.Second)
 			} else if _, err := os.Stat(sock); err == nil { // ssh opens the control socket only after authentication
 				ready = true
 			}
@@ -789,10 +798,12 @@ func (a *App) dlEnsureSSH(d *devLogin) error {
 	if err := a.dlActive(d); err != nil {
 		return err
 	}
-	select {
-	case <-d.done:
-	default:
-		return nil
+	if d.done != nil { // nil: signing in again for shell mode failed and left no connection
+		select {
+		case <-d.done:
+		default:
+			return nil
+		}
 	}
 	if d.OTP || d.pass == "" {
 		d.stopMaster()
@@ -848,7 +859,24 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 	args := append(a.dlSSHBase(d), "-o", "ControlMaster=no", "-o", "BatchMode=yes")
 	shell, done := d.shell, d.done
 	useShell := d.useShell
+	// elevate means a unix host; with a one-time code there is no signing in again, so nothing to find out
+	probe := !useShell && !d.probed && !d.OTP && d.Elevate == ""
 	d.mu.Unlock()
+	if probe {
+		works, err := a.dlExecWorks(ctx, slices.Clip(args), d.addr, done)
+		if err != nil {
+			return "", err
+		}
+		if !works {
+			if err := a.dlToShell(d); err != nil {
+				return "", err
+			}
+		}
+		d.mu.Lock()
+		d.probed = true
+		d.mu.Unlock()
+		return a.dlExec(ctx, x)
+	}
 	if useShell {
 		return a.dlShellExec(ctx, d, shell, done, x, ea, remote, filters)
 	}
@@ -927,6 +955,52 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 	return res, nil
 }
 
+var dlProbeWait = 8 * time.Second
+
+const dlProbeMark = "mcpgw-probe"
+
+// dlExecWorks tries a harmless command on a channel of its own before the first real one, so that a command of
+// the user is never run twice to find this out. done is the master's: a dead connection proves nothing.
+func (a *App) dlExecWorks(ctx context.Context, args []string, addr string, done <-chan struct{}) (bool, error) {
+	cctx, cancel := context.WithTimeout(ctx, dlProbeWait)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, a.cfg.SSHBin, append(args, addr, "echo "+dlProbeMark)...)
+	cmd.Env = cleanEnv()
+	cmd.WaitDelay = time.Second
+	var so, se limitedBuf
+	cmd.Stdout, cmd.Stderr = &so, &se
+	runErr := cmd.Run()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	select {
+	case <-done:
+		return false, errors.New("the connection to the device dropped, retry")
+	default:
+	}
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(runErr, &ee) {
+		code = ee.ExitCode()
+	}
+	return !dlExecRefused(so.String(), se.String(), code, cctx.Err() != nil), nil
+}
+
+// dlExecRefused reads the probe's result: a refused channel, only a prompt, or neither output nor exit status.
+func dlExecRefused(stdout, stderr string, code int, timedOut bool) bool {
+	if strings.Contains(stderr, "Session open refused by peer") {
+		return true
+	}
+	out := strings.TrimSpace(shAnsiRe.ReplaceAllString(stdout, ""))
+	switch {
+	case strings.Contains(out, dlProbeMark):
+		return false
+	case out != "":
+		return !strings.ContainsAny(out, "\r\n") && shPromptRe.MatchString(out)
+	}
+	return timedOut || (code == 255 && strings.TrimSpace(stderr) == "")
+}
+
 // dlToShell signs in again with the stored password, this time keeping one interactive shell.
 func (a *App) dlToShell(d *devLogin) error {
 	d.mu.Lock()
@@ -962,7 +1036,7 @@ func (a *App) dlShellExec(ctx context.Context, d *devLogin, sh *devShell, done <
 	if err != nil {
 		return "", err
 	}
-	if x.Mode == "read" && strings.Contains(prompt, "(config") { // do not leave a read call in configuration mode
+	if x.Mode == "read" && strings.Contains(strings.ToLower(prompt), "(config") { // do not leave a read call in configuration mode
 		if _, p, _, err := sh.run(cctx, "end", done); err == nil {
 			prompt = p
 		}
@@ -978,9 +1052,12 @@ func (a *App) dlShellExec(ctx context.Context, d *devLogin, sh *devShell, done <
 	if err != nil {
 		return "", err
 	}
-	res := "shell (no exit code)"
-	if prompt != "" {
-		res += ", prompt " + prompt
+	res := "no exit code (shell)"
+	switch {
+	case prompt != "" && shCliErrRe.MatchString(out):
+		res = "exit 1 (shell), prompt " + prompt
+	case prompt != "":
+		res = "exit 0 (shell), prompt " + prompt
 	}
 	if note != "" {
 		res += "; " + note
@@ -1400,7 +1477,7 @@ func loginTool() tool {
 	return tool{Name: "login", Destructive: true,
 		Description: "Sign in to a device that needs a password, without seeing it. op=request(kind=ssh|web, target, user, reason[, minutes, via]) — " +
 			"via=pc-<id>: a device on that PC's network, reached through its mcp016desk agent (target: LAN name or IP; private addresses only). " +
-			"ssh: target alias|host[:port], elevate=sudo|su, otp=true if it asks for a code; web: target URL, auth=basic|digest|bearer|header|form|json, " +
+			"ssh: target alias|host[:port], elevate=sudo|su, otp=true if it asks for a code, shell=true for a switch/router CLI that runs commands only interactively (usually detected by itself); a shell result marked waiting_for_input is a question: answer it with the next exec; web: target URL, auth=basic|digest|bearer|header|form|json, " +
 			"login_url, user_field/pass_field, token_path (json), header_name (header, or the token header for json), insecure_tls. " +
 			"Then tell the user to open the /ui link given and sign in; NEVER ask for passwords in chat. status(id[,wait_sec<=60]) / list; " +
 			"exec(id, command[, as_root, stdin, mode=write+reason+backup_note, grep/head/tail]) over the open SSH session; " +
@@ -1412,7 +1489,7 @@ func loginTool() tool {
 			"auth": opProp("basic", "digest", "bearer", "header", "form", "json"), "login_url": str("web: login page/endpoint, default target"),
 			"user_field": str("form/json: user field name"), "pass_field": str("form/json: password field name"), "token_path": str("json: token in the answer, e.g. data.token"),
 			"header_name": str("header: name for the key; json: header for the token (default Authorization: Bearer)"), "insecure_tls": prop("boolean", "web: self-signed certificate"),
-			"elevate": opProp("sudo", "su"), "otp": prop("boolean", "ssh: the device asks for a one-time code"), "wait_sec": prop("integer", "status: wait for a change, max 60"),
+			"elevate": opProp("sudo", "su"), "otp": prop("boolean", "ssh: the device asks for a one-time code"), "shell": prop("boolean", "ssh: type commands into one interactive shell (switch/router CLI)"), "wait_sec": prop("integer", "status: wait for a change, max 60"),
 			"command": str("exec: command"), "stdin": str("exec: stdin"), "as_root": prop("boolean", "exec: through sudo/su of the login"),
 			"mode": opProp("read", "write"), "backup_note": str("write: backup/rollback"), "allow_disruptive": prop("boolean", "write: confirm a disruptive command"),
 			"timeout_sec": prop("integer", "exec 1-600, http 1-60"), "grep": str("exec: keep matching lines"), "head": prop("integer", "exec: first N lines"),

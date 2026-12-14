@@ -330,7 +330,7 @@ func (s *session) tryDirect(o directOffer) {
 // ---- picture ----
 
 type venc interface {
-	encode(f *frame, key bool) ([]byte, bool, error)
+	encode(f *frame, key bool) ([]picture, error)
 	name() string
 	codec() byte
 	setBitrate(int)
@@ -339,10 +339,10 @@ type venc interface {
 
 type mfVideo struct{ e *mfEnc }
 
-func (m *mfVideo) encode(f *frame, key bool) (out []byte, isKey bool, err error) {
+func (m *mfVideo) encode(f *frame, key bool) (out []picture, err error) {
 	defer func() { // a driver fault must not end the session: the caller falls back to the next codec
 		if p := recover(); p != nil {
-			out, isKey, err = nil, false, fmt.Errorf("encoder crashed: %v", p)
+			out, err = nil, fmt.Errorf("encoder crashed: %v", p)
 		}
 	}()
 	m.e.toNV12(f)
@@ -678,12 +678,12 @@ func (s *session) run(cp capturer, enc venc, st settings, fw, fh int, gen int64,
 			}
 			continue
 		}
-		data, key, err := enc.encode(f, force)
-		dbg("encode force=%v -> %d bytes key=%v err=%v", force, len(data), key, err)
+		pics, err := enc.encode(f, force)
+		dbg("encode force=%v -> %d pictures err=%v", force, len(pics), err)
 		if err != nil {
 			return err
 		}
-		if len(data) == 0 {
+		if len(pics) == 0 {
 			if ok || force { // a real change is stuck in the encoder (not one of our repeats)
 				flush = 6
 			}
@@ -692,19 +692,25 @@ func (s *session) run(cp capturer, enc venc, st settings, fw, fh int, gen int64,
 		if force {
 			mask = nil // a key frame: the viewer drops the whole sharpening layer
 		}
-		hdr := make([]byte, 0, 14+len(mask)+len(data))
-		hdr = append(hdr, enc.codec(), 0)
-		if key {
-			hdr[1] = 1
+		for _, p := range pics {
+			s.sendVideo(msg(mVideo, videoBody(enc.codec(), p, fw, fh, s.sent.Load()+1, mask)))
 		}
-		hdr = binary.LittleEndian.AppendUint16(hdr, uint16(fw))
-		hdr = binary.LittleEndian.AppendUint16(hdr, uint16(fh))
-		hdr = binary.LittleEndian.AppendUint32(hdr, s.sent.Load()+1)
-		hdr = binary.LittleEndian.AppendUint16(hdr, uint16(len(mask)))
-		hdr = append(hdr, mask...)
-		hdr = append(hdr, data...)
-		s.sendVideo(msg(mVideo, hdr))
 	}
+}
+
+// videoBody is the payload of one video message: codec, key flag, size, sequence, changed-tile mask, picture.
+func videoBody(codec byte, p picture, w, h int, seq uint32, mask []byte) []byte {
+	hdr := make([]byte, 0, 12+len(mask)+len(p.data))
+	hdr = append(hdr, codec, 0)
+	if p.key {
+		hdr[1] = 1
+	}
+	hdr = binary.LittleEndian.AppendUint16(hdr, uint16(w))
+	hdr = binary.LittleEndian.AppendUint16(hdr, uint16(h))
+	hdr = binary.LittleEndian.AppendUint32(hdr, seq)
+	hdr = binary.LittleEndian.AppendUint16(hdr, uint16(len(mask)))
+	hdr = append(hdr, mask...)
+	return append(hdr, p.data...)
 }
 
 func (s *session) jpegQ(q int) int {
