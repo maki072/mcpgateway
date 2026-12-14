@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.7.2:
-`95eaee210bb149c4b478c9fee194d11204b6893e0571761c16b50539d32969d3`
+Expected SHA-256 for v0.7.3:
+`a207eb92ce3af61e8b22ecbffebf9cf7b1f49d834fc6fa404fa72a11f543ac01`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -167,7 +167,7 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Live screen control (`mcp016view`).** The operator opens a PC's screen from the web UI («Компьютеры» → «🖥 Экран», page `/ui/view?id=<id>`) or from the operator app; both have the same features. The screen module is a separate exe so that the agent stays small: the gateway pushes it to the PC on the first screen session (checked by SHA-256, kept in `%LOCALAPPDATA%\mcpdesk\modules` or, for the service, next to the service exe), or it comes inside the *full* downloads `/dl/mcp016desk-full.exe` and `/dl/help-full.exe` (the hidden full build keeps `"hide": true` like `help.exe`). The user is asked (Yes/No, 60 s) only if the PC has «спрашивать пользователя» ticked; otherwise the operator connects at once. An orange frame around the screen shows the session; the agent's window logs it.
 
 - Picture: codec chosen automatically — AV1 on the GPU, H.264 on the GPU (NVIDIA, Intel, AMD through Media Foundation), Windows' software H.264, or lossless-ish tiles (PNG/JPEG) — and switchable by hand in the viewer. Capture by DXGI Desktop Duplication (GDI fallback); it follows the secure desktop, so UAC prompts and the lock screen are visible when the service runs. Flow control by viewer acknowledgements, bitrate adapts to the link; a still picture is sharpened by a lossless tile layer over the video. Browsers decode with WebCodecs (Chrome, Edge, Firefox 130+, Safari 17+); without it the viewer switches to tiles.
-- Input: mouse, wheel, keyboard by scan code (the PC's own layout applies), «Напечатать текст» for any text, Win/Alt+Tab and others in full screen (Keyboard Lock) or in the app, Ctrl+Alt+Del when the service runs. Clipboard text both ways. Several monitors, scale 100/75/50 %, view-only mode.
+- Input: mouse, wheel, keyboard by scan code (the PC's own layout applies), «Напечатать текст» for any text, Win/Alt+Tab and others in full screen (Keyboard Lock) or in the app, Ctrl+Alt+Del when the service runs («Клавиши» menu or Ctrl+Alt+End). Clipboard text both ways. Several monitors, scale 100/75/50 %, view-only mode.
 - Files: browse the PC's disks, download, upload (button or drag and drop onto the screen), new folder, rename, delete.
 - Chat: the operator writes in the web UI, the viewer or with `rd op=chat`; the user sees it in the agent's window (key «Чат»; the service shows a message box) and answers there or presses «Позвать оператора». Messages to an offline PC are delivered when it connects; history is kept per PC (`desk_chat/`, last 300). Unread messages mark the «Компьютеры» tab and raise a notice in the app.
 - Operator app `mcp016op.exe` (`/ui/api/opapp`, after login): the gateway's web UI in a WebView2 window with the address built in, the list of PCs with search, names, notes and favourites (★), each screen in its own window, notices about chat messages, Win/Alt+Tab sent to the PC. **Direct connection**: when the PC can reach the operator's machine (same LAN, VPN, or a port the operator's router opened by UPnP), the app listens with a throw-away TLS certificate, the offer (addresses, fingerprint, one-time token) goes to the PC through the gateway session, and the module dials out to the app; picture and input then skip the gateway, and fall back to it if the direct link breaks. Windows asks once to allow the app through the firewall.
@@ -176,6 +176,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.7.3
+- Ctrl+Alt+Del reaches the PC: Windows accepts SendSAS only from a service, so the screen module now asks the agent service to send it (`mcpwin` 0.3.2, `mcp016view` 1.0.2). The real Ctrl+Alt+Del never leaves the operator's PC; in the viewer Ctrl+Alt+End stands in for it (as in RDP), besides «Клавиши → Ctrl+Alt+Del». `rd input` with `{"a":"key","keys":"ctrl+alt+del"}` now works too (sent by the service).
 
 ### v0.7.2
 - The operator app is built with the address it was downloaded from (host and port), not `public_url`: it works where the web UI is reached on another port.

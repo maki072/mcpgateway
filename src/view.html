@@ -77,7 +77,7 @@ input,textarea{background:#0d1117;border:1px solid var(--bd);border-radius:6px;p
   <button id="bClose" class="dng" title="Отключиться">✕</button>
 </div>
 <div class="menu" id="keys">
-  <button data-k="cad">Ctrl+Alt+Del</button>
+  <button data-k="cad">Ctrl+Alt+Del (или Ctrl+Alt+End)</button>
   <button data-k="ControlLeft+ShiftLeft+Escape">Ctrl+Shift+Esc (диспетчер задач)</button>
   <button data-k="MetaLeft">Win (меню Пуск)</button>
   <button data-k="MetaLeft+KeyR">Win+R (выполнить)</button>
@@ -432,6 +432,11 @@ function key(code, down) {
 function releaseKeys() { for (const c of [...held]) key(c, false); }
 window.opKey = (code, down) => { if (document.activeElement === stage) key(code, !!down); }; // keys the operator app intercepts (Win, Alt+Tab)
 stage.addEventListener("keydown", (e) => {
+  if (e.code === "End" && e.ctrlKey && e.altKey) { // Ctrl+Alt+Del itself never leaves this PC: Ctrl+Alt+End stands in for it, as in RDP
+    e.preventDefault();
+    if (!e.repeat && ctl) ctrl({ sas: true });
+    return;
+  }
   if (e.code === "KeyV" && (e.ctrlKey || e.metaKey)) syncClipToPC();
   if (key(e.code, true)) e.preventDefault();
 });

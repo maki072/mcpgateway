@@ -98,3 +98,14 @@ func TestHideViewAndChat(t *testing.T) {
 		}
 	}
 }
+
+func TestIsCAD(t *testing.T) {
+	for k, want := range map[string]bool{"ctrl+alt+del": true, "Ctrl + Alt + Delete": true, "ctrl+shift+esc": false} {
+		if isCAD(InputAction{A: "key", Keys: k}) != want {
+			t.Error(k)
+		}
+	}
+	if isCAD(InputAction{A: "type", Keys: "ctrl+alt+del"}) {
+		t.Error("type")
+	}
+}

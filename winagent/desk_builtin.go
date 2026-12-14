@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,7 +157,7 @@ func (d *Desk) builtin(ctx context.Context, x *sess, sub, rest string, ch ssh.Ch
 			return fail(err), true
 		}
 		d.addLog("write", "управление мышью/клавиатурой")
-		out, err := d.ui("input", nil, data)
+		out, err := d.input(data)
 		ch.Write(out)
 		if err != nil {
 			return fail(err), true
@@ -337,3 +339,47 @@ $dev | Select-Object -First 10 | ForEach-Object { "  {0} [{1}] {2}" -f $_.Friend
 $av = Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct -ErrorAction SilentlyContinue
 if ($av) { "Antivirus: " + (($av | ForEach-Object { $_.displayName }) -join '; ') }
 `
+
+// isCAD tells a key action that is Ctrl+Alt+Del.
+func isCAD(a InputAction) bool {
+	if a.A != "key" {
+		return false
+	}
+	k := strings.ToLower(strings.ReplaceAll(a.Keys, " ", ""))
+	return k == "ctrl+alt+del" || k == "ctrl+alt+delete"
+}
+
+// input runs rd input actions. Ctrl+Alt+Del cannot be typed (Windows only takes it from a service through
+// SendSAS), so the service sends it itself and the other actions go to the desktop as before.
+func (d *Desk) input(data []byte) ([]byte, error) {
+	var acts []InputAction
+	if json.Unmarshal(data, &acts) != nil || !slices.ContainsFunc(acts, isCAD) {
+		return d.ui("input", nil, data)
+	}
+	var out []byte
+	run := func(part []InputAction) error {
+		if len(part) == 0 {
+			return nil
+		}
+		b, _ := json.Marshal(part)
+		o, err := d.ui("input", nil, b)
+		out = append(out, o...)
+		return err
+	}
+	start := 0
+	for i, a := range acts {
+		if !isCAD(a) {
+			continue
+		}
+		if err := run(acts[start:i]); err != nil {
+			return out, err
+		}
+		if err := d.sendSAS(); err != nil {
+			return out, fmt.Errorf("action %d (key): Ctrl+Alt+Del: %v", i+1, err)
+		}
+		d.addLog("write", "оператор нажал Ctrl+Alt+Del")
+		time.Sleep(300 * time.Millisecond)
+		start = i + 1
+	}
+	return out, run(acts[start:])
+}

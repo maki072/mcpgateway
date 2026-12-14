@@ -9,13 +9,13 @@ package main
 import (
 	"encoding/binary"
 	"errors"
+	"os"
 	"runtime"
 	"sync"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -34,8 +34,6 @@ var (
 	procGlobalLock     = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock   = kernel32.NewProc("GlobalUnlock")
 	procGlobalSize     = kernel32.NewProc("GlobalSize")
-	sas                = windows.NewLazySystemDLL("sas.dll")
-	procSendSAS        = sas.NewProc("SendSAS")
 )
 
 const (
@@ -262,21 +260,14 @@ func (j *injector) releaseAll() {
 // sendSAS is Ctrl+Alt+Del. Windows accepts it from a service (SYSTEM) when the policy SoftwareSASGeneration allows
 // services; the module sets that policy (value 1: services only) the first time it is needed.
 func sendSAS() error {
-	if err := procSendSAS.Find(); err != nil {
-		return errors.New("SendSAS недоступен в этой версии Windows")
-	}
 	if !isSystem() {
 		return errors.New("Ctrl+Alt+Del можно послать только при установленной службе")
 	}
-	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE|registry.SET_VALUE)
-	if err == nil {
-		if v, _, err := k.GetIntegerValue("SoftwareSASGeneration"); err != nil || v&1 == 0 {
-			_ = k.SetDWordValue("SoftwareSASGeneration", uint32(v|1))
-		}
-		k.Close()
-	}
-	procSendSAS.Call(0)
-	return nil
+	// Windows takes SendSAS only from a service: the agent service that started this module sends it
+	stderrMu.Lock()
+	_, err := os.Stderr.WriteString("SAS\n")
+	stderrMu.Unlock()
+	return err
 }
 
 func isSystem() bool {

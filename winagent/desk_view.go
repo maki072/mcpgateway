@@ -26,6 +26,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const (
@@ -410,6 +411,12 @@ func (d *Desk) moduleLog(r io.Reader) {
 	sc.Buffer(make([]byte, 4096), 16<<10)
 	other := 0
 	for sc.Scan() {
+		if sc.Text() == "SAS" { // Ctrl+Alt+Del: Windows takes it only from the service process itself
+			if err := d.sendSAS(); err != nil {
+				d.addLog("warn", "Ctrl+Alt+Del не отправлен: "+err.Error())
+			}
+			continue
+		}
 		f := strings.SplitN(sc.Text(), " ", 3)
 		if len(f) < 3 || f[0] != "LOG" { // a crash report: keep its first lines in the audit log
 			if other < 12 && strings.TrimSpace(sc.Text()) != "" {
@@ -499,4 +506,27 @@ func flashConsole() {
 	}{Hwnd: hw, Flags: 0x3 | 0xC, Count: 5} // FLASHW_ALL | FLASHW_TIMERNOFG
 	fi.Size = uint32(unsafe.Sizeof(fi))
 	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fi)))
+}
+
+var procSendSAS = windows.NewLazySystemDLL("sas.dll").NewProc("SendSAS")
+
+// sendSAS presses Ctrl+Alt+Del on the PC. SendSAS(FALSE) works only when a service calls it, and only with the
+// SoftwareSASGeneration policy allowing services (bit 1), which this sets.
+func (d *Desk) sendSAS() error {
+	if !d.service {
+		return errors.New("нужна установленная служба")
+	}
+	if err := procSendSAS.Find(); err != nil {
+		return errors.New("SendSAS недоступен в этой версии Windows")
+	}
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	if v, _, err := k.GetIntegerValue("SoftwareSASGeneration"); err != nil || v&1 == 0 {
+		_ = k.SetDWordValue("SoftwareSASGeneration", uint32(v|1))
+	}
+	k.Close()
+	procSendSAS.Call(0)
+	return nil
 }
