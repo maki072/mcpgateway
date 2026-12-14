@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.7.1:
-`f9e4e5ff7b841fbd555462eb2c35277a836fe05fba3bb414d4a4ddfffd185d41`
+Expected SHA-256 for v0.7.2:
+`95eaee210bb149c4b478c9fee194d11204b6893e0571761c16b50539d32969d3`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.7.2
+- The operator app is built with the address it was downloaded from (host and port), not `public_url`: it works where the web UI is reached on another port.
 
 ### v0.7.1
 - Screen sessions no longer end after a second or two: the module crashed when the NVIDIA H.264 encoder answered without a frame; an encoder fault now switches to the next codec instead of ending the session (`mcp016view` 1.0.1).

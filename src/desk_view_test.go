@@ -64,3 +64,16 @@ func TestDeskBuildVariants(t *testing.T) {
 		t.Fatalf("page: %s", page)
 	}
 }
+
+func TestOpAppURL(t *testing.T) {
+	for host, want := range map[string]string{
+		"gw.example:29443": "https://gw.example:29443/ui/",
+		"gw.example":       "https://gw.example/ui/",
+		"bad host/x":       "https://pub.example/ui/",
+		"":                 "https://pub.example/ui/",
+	} {
+		if got := opAppURL("https://pub.example/", host); got != want {
+			t.Errorf("%q: %s", host, got)
+		}
+	}
+}

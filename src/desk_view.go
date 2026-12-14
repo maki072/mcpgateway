@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -256,7 +257,7 @@ func (a *App) uiOpApp(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 503, "unavailable")
 		return
 	}
-	trailer, _ := json.Marshal(map[string]any{"url": strings.TrimRight(a.cfg.PublicURL, "/") + "/ui/"})
+	trailer, _ := json.Marshal(map[string]any{"url": opAppURL(a.cfg.PublicURL, r.Host)})
 	b = append(b, trailer...)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(trailer)))
 	b = append(b, "MCPOPAP1"...)
@@ -275,4 +276,15 @@ func (a *App) uiViewPage(w http.ResponseWriter, r *http.Request) {
 	hd.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src 'self' blob: data:; "+
 		"connect-src 'self' ws://127.0.0.1:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	_, _ = io.WriteString(w, strings.ReplaceAll(viewHTML, "{{NONCE}}", nonce))
+}
+
+var hostRe = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
+
+// opAppURL is the address built into the operator app: the one the operator downloaded it from (they reached
+// the gateway there, e.g. on a non-standard port), or public_url.
+func opAppURL(public, host string) string {
+	if hostRe.MatchString(host) {
+		return "https://" + host + "/ui/"
+	}
+	return strings.TrimRight(public, "/") + "/ui/"
 }
