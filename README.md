@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.8.1:
-`755ce258f19cdc9cabbb1147f99c70d88b4cd50aa8b3fa9990d7caf26dd5f8de`
+Expected SHA-256 for v0.8.2:
+`0924708f20b58a6a5fc88032ae6fdee71d9399fd93337488cd83b74099d7c4df`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,10 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.8.2
+- Screen (`mcp016view` 1.0.3): the first DXGI frame after opening or switching a monitor could be all black and was sent as the picture; a failed map of that frame could crash the module. Both are handled now.
+- The ✕ button of the screen page closes the tab (or returns to the panel when the browser does not allow closing).
 
 ### v0.8.1
 - Two download links only, normal and hidden; both carry the screen-control module (when `view_binary` is set). The `-full.exe` addresses still work but are not shown.

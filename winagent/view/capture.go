@@ -183,7 +183,6 @@ type dxgiCap struct {
 	staging            uintptr
 	w, h               int
 	buf                frame
-	have               bool
 }
 
 type tex2DDesc struct {
@@ -294,7 +293,9 @@ func (c *dxgiCap) next(timeoutMs int) (*frame, bool, error) {
 	}
 	defer comCall(c.dupl, 14) // ReleaseFrame
 	defer release(res)
-	if fi.LastPresent == 0 && c.have { // only the pointer moved: the cursor travels separately
+	// No new picture: only the pointer moved (the cursor travels separately). Right after DuplicateOutput such a
+	// frame is often all black, so it must not count as the first picture either: the GDI snapshot covers that.
+	if fi.LastPresent == 0 {
 		return nil, false, nil
 	}
 	tex, err := queryInterface(res, &iidTexture2D)
@@ -310,13 +311,16 @@ func (c *dxgiCap) next(timeoutMs int) (*frame, bool, error) {
 	if r := comCall(c.ctx, 14, c.staging, 0, 1, 0, uintptr(unsafe.Pointer(&m))); failed(r) { // Map READ
 		return nil, false, hrErr("Map", r)
 	}
+	if m.Data == 0 || int(m.Row) < c.w*4 { // seen once on a freshly opened duplication: reopen instead of crashing
+		comCall(c.ctx, 15, c.staging, 0)
+		return nil, false, errLost
+	}
 	row := c.w * 4
 	for y := 0; y < c.h; y++ {
 		src := unsafe.Slice((*byte)(ptrAt(m.Data+uintptr(y)*uintptr(m.Row))), row)
 		copy(c.buf.pix[y*row:(y+1)*row], src)
 	}
 	comCall(c.ctx, 15, c.staging, 0) // Unmap
-	c.have = true
 	return &c.buf, true, nil
 }
 

@@ -479,7 +479,7 @@ $("bFull").onclick = async () => {
   stage.focus();
 };
 document.addEventListener("fullscreenchange", () => setTimeout(setBarH, 50));
-$("bClose").onclick = () => { closed = true; releaseKeys(); if (ws) ws.close(); if (dws) dws.close(); overlay("Отключено."); status("отключено"); if (window.opener || window.opClose) { window.close(); if (window.opClose) window.opClose(); } };
+$("bClose").onclick = () => { closed = true; releaseKeys(); if (ws) ws.close(); if (dws) dws.close(); overlay("Отключено."); status("отключено"); window.close(); if (window.opClose) window.opClose(); else setTimeout(() => { location.href = "/ui/"; }, 300); }; // a tab the browser will not close goes back to the panel
 const keysMenu = $("keys");
 $("bKeys").onclick = (e) => { const r = e.target.getBoundingClientRect(); keysMenu.style.left = r.left + "px"; keysMenu.style.top = r.bottom + 4 + "px"; keysMenu.classList.toggle("open"); };
 keysMenu.onclick = (e) => {
