@@ -292,26 +292,7 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 		if err := needReason(); err != nil {
 			return "", lf, err
 		}
-		bin, sum, err := a.desk.binary()
-		if err != nil {
-			return "", lf, err
-		}
-		rel := fmt.Sprintf("desk/mcpdesk-update-%05d.exe", id)
-		p, err := a.fsys.tmpLocalPath(rel)
-		if err != nil {
-			return "", lf, err
-		}
-		_ = os.MkdirAll(path.Dir(p), 0o750)
-		if err := os.WriteFile(p, bin, 0o640); err != nil {
-			return "", lf, err
-		}
-		defer os.Remove(p)
-		if _, err := a.scp(ctx, xferArgs{Host: fmt.Sprintf("pc-%05d", id), RemotePath: "mcpdesk-update.exe", TmpPath: rel,
-			Reason: "agent update: " + x.Reason, BackupNote: "the agent keeps its previous binary as .old"}, true); err != nil {
-			return "", lf, err
-		}
-		s, lf2, err := write("mcpwin selfupdate mcpdesk-update.exe", nil, false, time.Minute)
-		return "build " + sum[:16] + "…\n" + s, lf2, err
+		return a.deskPush(ctx, id, x.Reason)
 	}
 	return "", lf, errors.New("op must be one of: list status info diag screens screenshot input clipboard message ask chat elevate restorepoint service update note forget")
 }
@@ -359,4 +340,32 @@ func rdTool() tool {
 			lf["op"] = op
 			return s, lf, err
 		}}
+}
+
+// deskPush sends the current client exe to a PC and has the agent replace itself with it.
+func (a *App) deskPush(ctx context.Context, id int, reason string) (string, map[string]any, error) {
+	lf := map[string]any{"id": id, "host": fmt.Sprintf("pc-%05d", id)}
+	bin, sum, err := a.desk.binary()
+	if err != nil {
+		return "", lf, err
+	}
+	rel := fmt.Sprintf("desk/mcpdesk-update-%05d.exe", id)
+	p, err := a.fsys.tmpLocalPath(rel)
+	if err != nil {
+		return "", lf, err
+	}
+	_ = os.MkdirAll(path.Dir(p), 0o750)
+	if err := os.WriteFile(p, bin, 0o640); err != nil {
+		return "", lf, err
+	}
+	defer os.Remove(p)
+	if _, err := a.scp(ctx, xferArgs{Host: fmt.Sprintf("pc-%05d", id), RemotePath: "mcpdesk-update.exe", TmpPath: rel,
+		Reason: "agent update: " + reason, BackupNote: "the agent keeps its previous binary as .old"}, true); err != nil {
+		return "", lf, err
+	}
+	b, se, code, err := a.deskCall(ctx, id, true, "mcpwin selfupdate mcpdesk-update.exe", nil, reason, false, time.Minute)
+	if err != nil {
+		return "", lf, err
+	}
+	return "build " + sum[:16] + "…\n" + textOut(b, se, code), lf, nil
 }

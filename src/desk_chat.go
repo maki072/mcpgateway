@@ -272,6 +272,12 @@ func (a *App) deskFlag(id int, flag string, on bool) (string, error) {
 			return fmt.Sprintf("pc-%05d: перед управлением экраном пользователя спросят", id), h.saveLocked()
 		}
 		return fmt.Sprintf("pc-%05d: со службой экран открывается без вопроса", id), h.saveLocked()
+	case "no_update":
+		ag.NoUpdate = on
+		if on {
+			return fmt.Sprintf("pc-%05d: автоматическое обновление выключено", id), h.saveLocked()
+		}
+		return fmt.Sprintf("pc-%05d: агент обновляется автоматически", id), h.saveLocked()
 	}
 	return "", errors.New("unknown flag")
 }

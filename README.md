@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.7.3:
-`a207eb92ce3af61e8b22ecbffebf9cf7b1f49d834fc6fa404fa72a11f543ac01`
+Expected SHA-256 for v0.8.0:
+`7a8ab5c3e926eee49a3a18cfde05dc475400c308a7b51f4744f08e5cb8f791f0`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,11 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.8.0
+- Automatic agent updates: a PC that connects with an older version than the client exe on the gateway gets the same update as `rd update` once it is idle (no operator session, access not paused). One attempt per version and PC until the gateway restarts; each one is in the audit log as `desk_autoupdate`. Updates are by version number only, so bump `mcpwin`'s version for every released build.
+- Switch it off per PC in the web UI («не обновлять программу автоматически») or for all with `"no_auto_update": true` in the `desk` block.
+- `mcpwin` 0.3.3. Builds older than it carry no version mark: with such an exe on the gateway nothing is updated automatically.
 
 ### v0.7.3
 - Ctrl+Alt+Del reaches the PC: Windows accepts SendSAS only from a service, so the screen module now asks the agent service to send it (`mcpwin` 0.3.2, `mcp016view` 1.0.2). The real Ctrl+Alt+Del never leaves the operator's PC; in the viewer Ctrl+Alt+End stands in for it (as in RDP), besides «Клавиши → Ctrl+Alt+Del». `rd input` with `{"a":"key","keys":"ctrl+alt+del"}` now works too (sent by the service).

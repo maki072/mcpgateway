@@ -100,6 +100,8 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 			msg, err = a.deskFlag(x.ID, "fav", x.On)
 		case "ask_view":
 			msg, err = a.deskFlag(x.ID, "ask_view", x.On)
+		case "no_update":
+			msg, err = a.deskFlag(x.ID, "no_update", x.On)
 		case "forget":
 			msg, err = a.deskForget(x.ID)
 		default:

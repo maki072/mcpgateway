@@ -45,6 +45,7 @@ type DeskCfg struct {
 	Socket     string   `json:"socket"`      // default: <dir of state_file>/desk.sock
 	MaxAgents  int      `json:"max_agents"`  // registered ids, default 2000
 	MaxOnline  int      `json:"max_online"`  // default 300
+	NoAutoUpdate bool `json:"no_auto_update"` // do not update agents automatically
 	ForgetDays int      `json:"forget_days"` // ids never used by the operator are dropped after this many days offline, default 30
 	TLSPin     []string `json:"tls_pin"`     // optional SPKI SHA-256 pins handed to agents
 	ViewBinary string   `json:"view_binary"` // mcp016view.exe: the screen-control module, pushed to agents on demand; empty = no live control
@@ -116,6 +117,7 @@ type deskAgent struct {
 	HW       *deskHW   `json:"hw,omitempty"`
 	Fav      bool      `json:"fav,omitempty"`       // operator's favourite
 	AskView  bool      `json:"ask_view,omitempty"`  // ask the user before screen control even when the service runs
+	NoUpdate bool      `json:"no_update,omitempty"` // the operator switched automatic agent updates off
 	ChatRead int64     `json:"chat_read,omitempty"` // the operator has read the chat up to this message
 }
 
@@ -160,6 +162,10 @@ type deskHub struct {
 	chats    map[int][]chatMsg
 	chatT    map[string][]time.Time
 	dirty    bool
+	verSum   string         // client exe the version was read from
+	verExe   string
+	updTried map[int]string // version already pushed (or tried) per PC
+	updSlot  chan struct{}
 	binMu    sync.Mutex
 	binCache [4][]byte // [quiet + 2*full]
 	binMod   [4]time.Time
@@ -185,7 +191,7 @@ func readPub(path string) (string, error) {
 
 func newDeskHub(a *App) (*deskHub, error) {
 	cfg := a.cfg.Desk
-	h := &deskHub{a: a, cfg: cfg, agents: map[int]*deskAgent{}, byKey: map[string]int{}, live: map[int]*deskLive{},
+	h := &deskHub{a: a, cfg: cfg, updSlot: make(chan struct{}, 2), agents: map[int]*deskAgent{}, byKey: map[string]int{}, live: map[int]*deskLive{},
 		pending: map[string]chan net.Conn{}, regTimes: map[string][]time.Time{}, dlTimes: map[string][]time.Time{}, shots: map[int]shotGeom{}, chats: map[int][]chatMsg{}, chatT: map[string][]time.Time{}}
 	var err error
 	if h.nets, err = parseCIDRs(cfg.AgentCIDRs); err != nil {
@@ -473,6 +479,7 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 		go func() { time.Sleep(2 * time.Second); old.conn.Close() }()
 	}
 	h.a.audit.log(map[string]any{"ev": "desk_online", "id": id, "new": !known, "ip": ip, "host": ag.Host, "user": ag.User, "mode": ag.Mode, "ver": ag.Ver, "elevated": ag.Elevated})
+	go h.a.autoUpdate(lv)
 	defer func() {
 		h.mu.Lock()
 		if h.live[id] == lv {

@@ -515,10 +515,15 @@ async function viewPCs(host) {
       try { await api("POST", "pcs", { op: "ask_view", id: p.id, on: ask.checked }); p.ask_view = ask.checked; flash(note, "Сохранено"); } catch (e) { flash(note, e.message, true); ask.checked = !ask.checked; }
     } });
     ask.checked = !!p.ask_view;
+    const noUpd = el("input", { type: "checkbox", onchange: async () => {
+      try { await api("POST", "pcs", { op: "no_update", id: p.id, on: noUpd.checked }); p.no_update = noUpd.checked; flash(note, "Сохранено"); } catch (e) { flash(note, e.message, true); noUpd.checked = !noUpd.checked; }
+    } });
+    noUpd.checked = !!p.no_update;
     const screen = el("div", { class: "row" },
       p.view_ok ? el("button", { class: "pri", disabled: !p.online, onclick: () => openScreen(p.id), text: "🖥 Открыть экран" })
         : el("span", { class: "mut", text: "Экран: нужен агент 0.3.0 и новее (обновите программу на компьютере: rd update)." }),
-      el("label", { title: "Без галочки оператор подключается к экрану сразу; пользователь видит оранжевую рамку и запись в окне программы" }, ask, " спрашивать пользователя перед подключением к экрану"));
+      el("label", { title: "Без галочки оператор подключается к экрану сразу; пользователь видит оранжевую рамку и запись в окне программы" }, ask, " спрашивать пользователя перед подключением к экрану"),
+      el("label", { title: "Без галочки программа на этом компьютере обновляется сама, когда на шлюзе появляется новая версия" }, noUpd, " не обновлять программу автоматически"));
     // chat with the user at this PC
     const log = el("div", { class: "chat" }), inp = el("input", { placeholder: "сообщение пользователю — увидит в окне программы", size: 50, maxlength: 2000 });
     let seq = 0;

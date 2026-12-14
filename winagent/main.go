@@ -22,7 +22,9 @@ import (
 )
 
 const (
-	version = "0.3.2"
+	version = "0.3.3"
+	// verMark lets the gateway read which version the exe it serves is (automatic updates).
+	verMark = "MCPWINVER=" + version + ";"
 	svcName = "mcpwin"
 	fwRule  = "mcpwin (mcpgw gateway)"
 )
@@ -90,7 +92,7 @@ func main() {
 	case "fingerprint":
 		err = cmdFingerprint(os.Args[2:])
 	case "version":
-		fmt.Println(version)
+		fmt.Println(strings.TrimSuffix(strings.TrimPrefix(verMark, "MCPWINVER="), ";"))
 	default:
 		usage()
 	}
