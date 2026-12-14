@@ -143,7 +143,8 @@ func (h *deskHub) ensureModule(id int) error {
 }
 
 // openView returns a stream to the PC's view module after the agent's "OK" (the user may have been asked first).
-func (h *deskHub) openView(id int) (net.Conn, error) {
+// session is the Windows session the operator picked (0: the agent chooses).
+func (h *deskHub) openView(id int, session uint32) (net.Conn, error) {
 	if err := h.viewReady(id); err != nil {
 		return nil, err
 	}
@@ -157,7 +158,7 @@ func (h *deskHub) openView(id int) (net.Conn, error) {
 	}
 	h.mu.Unlock()
 	s, err := h.openStreamMsg(id, func(tok string) any {
-		return map[string]any{"t": "open", "tok": tok, "kind": "view", "ask": ask}
+		return map[string]any{"t": "open", "tok": tok, "kind": "view", "ask": ask, "session": session}
 	}, 30*time.Second)
 	if err != nil {
 		return nil, err
@@ -209,6 +210,7 @@ func (a *App) uiView(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, err.Error())
 		return
 	}
+	session, _ := strconv.ParseUint(r.URL.Query().Get("session"), 10, 32)
 	ws, err := wsUpgrade(w, r)
 	if err != nil {
 		return
@@ -222,7 +224,7 @@ func (a *App) uiView(w http.ResponseWriter, r *http.Request) {
 	js, _ := json.Marshal(map[string]string{"status": "подключаемся к pc-" + fmt.Sprintf("%05d", id) + "…"})
 	_, _ = ws.Write(viewFrame(viewMsgInfo, js))
 	start := time.Now()
-	s, err := h.openView(id)
+	s, err := h.openView(id, uint32(session))
 	ip := clientIP(r).String()
 	if err != nil {
 		a.audit.log(map[string]any{"ev": "desk_view_fail", "id": id, "ip": ip, "err": err.Error()})

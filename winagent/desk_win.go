@@ -61,30 +61,22 @@ func osVersion() string {
 	return strings.TrimSpace(name + " " + disp + " (" + build + ")")
 }
 
-// consoleUser: who sits at the PC (the service asks the active console session).
+// consoleUser: who sits at the PC (the service asks the session it would work in).
 func consoleUser(service bool) string {
 	if !service {
 		return os.Getenv("USERDOMAIN") + `\` + os.Getenv("USERNAME")
 	}
-	sid := windows.WTSGetActiveConsoleSessionId()
-	if sid == 0xFFFFFFFF {
+	list := listSessions()
+	sid, err := pickSession(list, windows.WTSGetActiveConsoleSessionId(), 0)
+	if err != nil {
 		return ""
 	}
-	get := func(class uintptr) string {
-		var buf *uint16
-		var n uint32
-		r, _, _ := procWTSQuerySessionInfoW.Call(0, uintptr(sid), class, uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&n)))
-		if r == 0 || buf == nil {
-			return ""
+	for _, s := range list {
+		if s.ID == sid && s.User != "" {
+			return s.User
 		}
-		defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(buf)))
-		return windows.UTF16PtrToString(buf)
 	}
-	u := get(5) // WTSUserName
-	if u == "" {
-		return "(никто не вошёл)"
-	}
-	return get(7) + `\` + u // WTSDomainName
+	return "(никто не вошёл)"
 }
 
 func currentSessionID() uint32 {
@@ -239,15 +231,14 @@ const (
 	idTimeout   = 32000
 )
 
-func (d *Desk) userSession() (uint32, error) {
-	if !d.service {
+// userSession is where screenshots, input, the clipboard and messages go.
+func (d *Desk) userSession() (uint32, error) { return d.sessionFor(d.sessWant.Load()) }
+
+func (d *Desk) sessionFor(want uint32) (uint32, error) {
+	if !d.service { // the window sees only the session it runs in
 		return currentSessionID(), nil
 	}
-	sid := windows.WTSGetActiveConsoleSessionId()
-	if sid == 0xFFFFFFFF {
-		return 0, errors.New("никто не работает за компьютером (нет активного сеанса)")
-	}
-	return sid, nil
+	return pickSession(listSessions(), windows.WTSGetActiveConsoleSessionId(), want)
 }
 
 // sendMessage shows a message box on the user's screen; wait=true returns the answer (IDYES, IDNO, IDTIMEOUT).
@@ -256,6 +247,10 @@ func (d *Desk) sendMessage(title, text string, style uint32, timeout time.Durati
 	if err != nil {
 		return 0, err
 	}
+	return sendMessageTo(sid, title, text, style, timeout, wait)
+}
+
+func sendMessageTo(sid uint32, title, text string, style uint32, timeout time.Duration, wait bool) (int, error) {
 	t := utf16.Encode([]rune(title))
 	m := utf16.Encode([]rune(text))
 	if len(t) == 0 {

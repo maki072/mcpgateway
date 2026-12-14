@@ -117,6 +117,7 @@ type rdArgs struct {
 	Project         string           `json:"project"`
 	Region          []float64        `json:"region"`     // screenshot: [x,y,w,h] in the last picture's pixels
 	Screenshot      bool             `json:"screenshot"` // input: take a screenshot afterwards
+	Session         *int             `json:"session"`    // session: the Windows session to work in (0: automatic)
 }
 
 func textOut(b []byte, stderr string, code int) string {
@@ -206,6 +207,14 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 		return read("mcpwin diag", 60*time.Second)
 	case "screens":
 		return read("mcpwin screens", 30*time.Second)
+	case "session":
+		if x.Session == nil {
+			return read("mcpwin sessions", 30*time.Second)
+		}
+		a.desk.mu.Lock()
+		delete(a.desk.shots, id) // the last picture's coordinates belong to another session
+		a.desk.mu.Unlock()
+		return write(fmt.Sprintf("mcpwin session %d", *x.Session), nil, false, 30*time.Second)
 	case "screenshot":
 		s, err := a.rdShot(ctx, id, x, lf)
 		return s, lf, err
@@ -294,7 +303,7 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 		}
 		return a.deskPush(ctx, id, x.Reason)
 	}
-	return "", lf, errors.New("op must be one of: list status info diag screens screenshot input clipboard message ask chat elevate restorepoint service update note forget")
+	return "", lf, errors.New("op must be one of: list status info diag screens session screenshot input clipboard message ask chat elevate restorepoint service update note forget")
 }
 
 func rdTool() tool {
@@ -304,14 +313,14 @@ func rdTool() tool {
 	return tool{Name: "rd", Destructive: true,
 		Description: "Remote help for Windows PCs running mcp016desk (users download it from the gateway page and tell their 5-digit id). " +
 			"Commands: ssh op=exec host=pc-<id> (read/write like other hosts, PowerShell). ops: list — PCs, online, rights; status; info (hardware/system); diag (network); " +
-			"screens; screenshot(id[,display 0=primary|n|-1=all,max_width,quality,region]) returns the image; region=[x,y,w,h] in the last picture zooms in (sharp, cheap) instead of a bigger full screen; input(id,actions[],reason[,screenshot=true]) — mouse/keyboard in screenshot pixels, screenshot=true returns the screen after it in the same call;" +
+			"screens; session(id[,session=N,reason]) — Windows servers with the agent installed as a service: without session lists the console and RDP sessions, with it switches screenshot/input/clipboard/message/ask to that one (0 = automatic); screenshot(id[,display 0=primary|n|-1=all,max_width,quality,region]) returns the image; region=[x,y,w,h] in the last picture zooms in (sharp, cheap) instead of a bigger full screen; input(id,actions[],reason[,screenshot=true]) — mouse/keyboard in screenshot pixels, screenshot=true returns the screen after it in the same call;" +
 			"clipboard(id,action=get|set[,text,reason]); message(id,text,reason); ask(id,text[,timeout_sec],reason) → yes/no/timeout; " +
 			"elevate(id,reason) — UAC prompt for the user; restorepoint(id[,text],reason) — never automatic: call it yourself only before a really risky change (registry, drivers, system files, uninstalls); skipped when the last point is < 24 h old, info shows the last one; service(id,action=install|uninstall,reason,allow_disruptive) — access without the window; " +
 			"chat(id[,text]) — chat with the user at the PC: with text sends a message (shown in the agent window), without text returns the last messages (the user can answer and call the operator); " +
 			"update(id,reason) — push the current build; note(id,note); forget(id).",
 		Schema: obj(map[string]any{
-			"op": opProp("list", "status", "info", "diag", "screens", "screenshot", "input", "clipboard", "message", "ask", "elevate", "restorepoint", "service", "update", "chat", "name", "project", "note", "forget"),
-			"id": str("5-digit id or pc-<id>"), "display": num("screenshot: 0 = primary (default), n = n-th display, -1 = all"), "max_width": num("screenshot: px, default 1024"), "region": arr("number", "screenshot: [x,y,w,h] in the last picture's pixels: zoom in at native resolution"), "screenshot": flag("input: return a screenshot after the actions"),
+			"op": opProp("list", "status", "info", "diag", "screens", "session", "screenshot", "input", "clipboard", "message", "ask", "elevate", "restorepoint", "service", "update", "chat", "name", "project", "note", "forget"),
+			"id": str("5-digit id or pc-<id>"), "session": num("session: Windows session id to work in, 0 = automatic; omit to list"), "display": num("screenshot: 0 = primary (default), n = n-th display, -1 = all"), "max_width": num("screenshot: px, default 1024"), "region": arr("number", "screenshot: [x,y,w,h] in the last picture's pixels: zoom in at native resolution"), "screenshot": flag("input: return a screenshot after the actions"),
 			"quality": num("screenshot: JPEG 20-95"), "actions": map[string]any{"type": "array", "items": map[string]any{"type": "object"},
 				"description": `input: [{"a":"click","x":10,"y":20[,"button":"right","double":true]},{"a":"type","text":"..."},{"a":"key","keys":"ctrl+shift+esc"},{"a":"scroll","dy":-3},{"a":"drag","x":..,"y":..,"x2":..,"y2":..},{"a":"move"},{"a":"wait","ms":500}]`},
 			"screen_coords": flag("input: x,y are screen pixels"), "text": str("message/ask/chat/clipboard set/restorepoint text"),

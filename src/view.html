@@ -63,6 +63,7 @@ input,textarea{background:#0d1117;border:1px solid var(--bd);border-radius:6px;p
   <select id="fps" title="Кадров в секунду"><option>15</option><option selected>30</option><option>60</option></select>
   <select id="scale" title="Масштаб передачи"><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option></select>
   <select id="disp" title="Монитор"></select>
+  <select id="sess" class="hide" title="Сеанс Windows: консоль или RDP"></select>
   <span class="sep"></span>
   <button id="bKeys" title="Сочетания клавиш">⌨ Клавиши</button>
   <button id="bCtl" class="on" title="Управление мышью и клавиатурой (выключить — только просмотр)">🖱 Управление</button>
@@ -313,7 +314,21 @@ function fillDisplays(ds) {
   d.value = keep || (set ? set.display : 0);
 }
 let lastStats = {}, rtt = 0;
+function fillSessions(list, now) {
+  const d = $("sess");
+  d.innerHTML = "";
+  for (const x of list) {
+    const o = new Option((x.kind === "console" ? "Консоль" : "RDP " + x.id) + " · " + (x.user || "никто не вошёл") + (x.active ? "" : " (отключён)"), x.id);
+    o.disabled = !x.active;
+    d.append(o);
+  }
+  d.value = now;
+  d.classList.toggle("hide", list.length < 2);
+}
+$("sess").addEventListener("change", () => { closed = true; releaseButtons(); releaseKeys(); q.set("session", $("sess").value); location.replace("?" + q); });
 function onInfo(m) {
+  if (m.sessions) { fillSessions(m.sessions, m.session); setBarH(); }
+  if (m.error && !hello && q.has("session")) { const n = new URLSearchParams(q); n.delete("session"); history.replaceState(null, "", "?" + n); } // a stale choice: a reload picks by itself
   if (m.error) { status(m.error, "bad"); if (!firstFrame) overlay(m.error); }
   if (m.status) { status(m.status, m.status.includes("недоступ") || m.status.includes("сбоит") ? "bad" : ""); if (!firstFrame && !hello) overlay(m.status); }
   if (m.codec) {
@@ -339,7 +354,7 @@ setInterval(() => {
 // ---------- connection ----------
 function connect() {
   overlay("Подключаемся к " + fmtID(pcID) + "… Пользователя могут спросить разрешение.");
-  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ui/api/view?id=" + pcID);
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ui/api/view?id=" + pcID + (q.get("session") ? "&session=" + encodeURIComponent(q.get("session")) : ""));
   ws.binaryType = "arraybuffer";
   ws.onmessage = ((pf) => (e) => pf(e.data))(parser(onMsg));
   ws.onclose = () => {
@@ -384,17 +399,22 @@ function mouse(kind, btn, x, y, delta) {
   send(0x10, b);
 }
 const btnMap = [0, 1, 2, 3, 4];
+const pressed = new Map(); // button -> where it went down: a lost pointerup must not leave it held on the PC
+function releaseButtons() { for (const [b, [x, y]] of pressed) mouse(3, b, x, y); pressed.clear(); }
 let lastMove = 0, pendMove = null;
 stage.addEventListener("pointermove", (e) => {
   if (!fw) return;
+  if (!e.buttons) releaseButtons();
   const [x, y] = toFrame(e);
   const now = performance.now();
   if (now - lastMove < 12) { pendMove = [x, y]; return; }
   lastMove = now; pendMove = null; mouse(1, 0, x, y);
 });
 setInterval(() => { if (pendMove) { mouse(1, 0, pendMove[0], pendMove[1]); pendMove = null; } }, 16);
-stage.addEventListener("pointerdown", (e) => { stage.focus(); if (!fw) return; e.preventDefault(); stage.setPointerCapture(e.pointerId); syncClipToPC(); const [x, y] = toFrame(e); mouse(2, btnMap[e.button] ?? 0, x, y); });
-stage.addEventListener("pointerup", (e) => { if (!fw) return; e.preventDefault(); const [x, y] = toFrame(e); mouse(3, btnMap[e.button] ?? 0, x, y); });
+stage.addEventListener("pointerdown", (e) => { stage.focus(); if (!fw) return; e.preventDefault(); stage.setPointerCapture(e.pointerId); syncClipToPC(); const [x, y] = toFrame(e), b = btnMap[e.button] ?? 0; pressed.set(b, [x, y]); mouse(2, b, x, y); });
+stage.addEventListener("pointerup", (e) => { if (!fw) return; e.preventDefault(); const [x, y] = toFrame(e), b = btnMap[e.button] ?? 0; pressed.delete(b); mouse(3, b, x, y); releaseButtons(); });
+stage.addEventListener("pointercancel", releaseButtons);
+stage.addEventListener("blur", releaseButtons);
 stage.addEventListener("contextmenu", (e) => e.preventDefault());
 stage.addEventListener("wheel", (e) => {
   if (!fw || !fit && !ctl) return;
@@ -429,7 +449,7 @@ function key(code, down) {
   send(0x11, b);
   return true;
 }
-function releaseKeys() { for (const c of [...held]) key(c, false); }
+function releaseKeys() { pasteV = false; for (const c of [...held]) key(c, false); }
 window.opKey = (code, down) => { if (document.activeElement === stage) key(code, !!down); }; // keys the operator app intercepts (Win, Alt+Tab)
 stage.addEventListener("keydown", (e) => {
   if (e.code === "End" && e.ctrlKey && e.altKey) { // Ctrl+Alt+Del itself never leaves this PC: Ctrl+Alt+End stands in for it, as in RDP
@@ -437,10 +457,11 @@ stage.addEventListener("keydown", (e) => {
     if (!e.repeat && ctl) ctrl({ sas: true });
     return;
   }
-  if (e.code === "KeyV" && (e.ctrlKey || e.metaKey)) syncClipToPC();
+  if (e.code === "KeyV" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.repeat && clipOn && ctl) { pasteV = true; return; } // not prevented: "paste" follows with the text, then V goes to the PC
   if (key(e.code, true)) e.preventDefault();
 });
-stage.addEventListener("keyup", (e) => { if (key(e.code, false)) e.preventDefault(); });
+stage.addEventListener("paste", (e) => { e.preventDefault(); if (clipOn && ctl) sendClip(e.clipboardData.getData("text/plain")); flushV(); });
+stage.addEventListener("keyup", (e) => { if (e.code === "KeyV") flushV(); if (key(e.code, false)) e.preventDefault(); });
 stage.addEventListener("blur", releaseKeys);
 stage.addEventListener("focus", () => { if (window.opCapture) window.opCapture(true); syncClipToPC(); });
 stage.addEventListener("blur", () => { if (window.opCapture) window.opCapture(false); });
@@ -452,13 +473,19 @@ function combo(s) {
 }
 
 // ---------- clipboard ----------
-let clipLocal = "", clipRemote = "";
+let clipLocal = "", clipRemote = "", pasteV = false;
+// Firefox and Safari (all browsers on iOS too) answer readText() with a floating "Paste" button that eats the
+// click, so the clipboard is read unasked only where the browser has a real permission for it (Chromium).
+let clipAuto = false;
+if (navigator.permissions) navigator.permissions.query({ name: "clipboard-read" }).then((p) => {
+  const set = () => { clipAuto = p.state !== "denied"; };
+  set(); p.onchange = set;
+}).catch(() => { /* no such permission: Ctrl+V still works through the paste event */ });
+function sendClip(t) { if (t && t !== clipLocal && t !== clipRemote) { clipLocal = t; send(0x12, enc.encode(t)); } }
+function flushV() { if (pasteV) { pasteV = false; key("KeyV", true); } }
 async function syncClipToPC() {
-  if (!clipOn || !ctl || !navigator.clipboard || !navigator.clipboard.readText) return;
-  try {
-    const t = await navigator.clipboard.readText();
-    if (t && t !== clipLocal && t !== clipRemote) { clipLocal = t; send(0x12, enc.encode(t)); }
-  } catch (e) { /* no permission: the operator can paste with "Напечатать текст" */ }
+  if (!clipAuto || !clipOn || !ctl || !navigator.clipboard || !navigator.clipboard.readText) return;
+  try { sendClip(await navigator.clipboard.readText()); } catch (e) { /* no permission: Ctrl+V or "Напечатать текст" */ }
 }
 async function onClip(t) {
   clipRemote = t;

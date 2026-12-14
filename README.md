@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.8.2:
-`0924708f20b58a6a5fc88032ae6fdee71d9399fd93337488cd83b74099d7c4df`
+Expected SHA-256 for v0.8.3:
+`ad503f59146cbb4476f581145b253a63d0551c23935fa9e181e0444b61c9d2a2`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -144,7 +144,7 @@ The same `mcpwin` binary has a second role: a remote-help agent for desktop PCs,
 
 **Service.** Button `S` installs the agent as the `mcp016desk` Windows service (unattended access, survives reboots; the exe goes to `%ProgramFiles%\mcp016desk`, data to `%ProgramData%\mcpdesk`). Screenshots, input, clipboard and messages then run through a helper in the user's session. The window then shows the service's state (ID, link, operator, log) and its buttons (pause, diagnostics, reconnect) go to the service: it publishes its status in `%ProgramData%\mcpdesk\public` (users: read only) and reads requests from `public\cmd.txt`, the one file there users may write. With the service installed, a shortcut «Удалённая помощь 016» on the shared desktop opens this window. The same button removes the service, and the window carries on by itself.
 
-**`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `screenshot` (returns the image, 1024 px wide by default; `region=[x,y,w,h]` in the last picture zooms in at native resolution), `input` (mouse and keyboard in screenshot coordinates; `screenshot=true` returns the screen after it in the same call), `clipboard`, `message`, `ask` (a yes/no question to the user), `chat` (send a message to the user, or read the conversation), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
+**`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `session` (Windows servers: list the console and RDP sessions, pick one), `screenshot` (returns the image, 1024 px wide by default; `region=[x,y,w,h]` in the last picture zooms in at native resolution), `input` (mouse and keyboard in screenshot coordinates; `screenshot=true` returns the screen after it in the same call), `clipboard`, `message`, `ask` (a yes/no question to the user), `chat` (send a message to the user, or read the conversation), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
 
 ### Gateway setup
 
@@ -176,6 +176,10 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.8.3
+- Screen page: in Firefox and Safari a click no longer brings up the browser's «Paste» button (the page read the clipboard on every click there); Ctrl+V sends the text through the paste event. A mouse button whose release the page missed is released on the PC.
+- Windows servers (`mcpwin` 0.3.4, installed as a service): screen control works in RDP sessions, not only at the console. By default the console when someone is logged on there, else a connected RDP session; the screen page has a list of sessions, and `rd op=session` picks one for screenshots, input, clipboard and messages.
 
 ### v0.8.2
 - Screen (`mcp016view` 1.0.3): the first DXGI frame after opening or switching a monitor could be all black and was sent as the picture; a failed map of that frame could crash the module. Both are handled now.

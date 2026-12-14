@@ -234,10 +234,10 @@ type viewProc struct {
 }
 
 // startModule runs the module where the user's desktop is.
-func (d *Desk) startModule(exe string) (*viewProc, error) {
+func (d *Desk) startModule(exe string, sid uint32) (*viewProc, error) {
 	args := []string{"serve"}
 	if d.service {
-		return startInSession(d, exe, args)
+		return startInSession(exe, args, sid)
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
@@ -259,12 +259,8 @@ func (d *Desk) startModule(exe string) (*viewProc, error) {
 	return &viewProc{stdin: in, stdout: out, stderr: er, kill: func() { _ = cmd.Process.Kill() }, wait: func() { _ = cmd.Wait() }}, nil
 }
 
-// startInSession starts exe in the active console session with the service's (SYSTEM) token and pipes for stdio.
-func startInSession(d *Desk, exe string, args []string) (*viewProc, error) {
-	sid, err := d.userSession()
-	if err != nil {
-		return nil, err
-	}
+// startInSession starts exe in session sid with the service's (SYSTEM) token and pipes for stdio.
+func startInSession(exe string, args []string, sid uint32) (*viewProc, error) {
 	var cur, dup windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT|windows.TOKEN_ADJUST_SESSIONID, &cur); err != nil {
 		return nil, err
@@ -326,8 +322,8 @@ func startInSession(d *Desk, exe string, args []string) (*viewProc, error) {
 }
 
 // askView puts the question on the user's screen; true = allowed.
-func (d *Desk) askView() (bool, string) {
-	r, err := d.sendMessage("Удалённая помощь"+d.conf.wrap(" — ", ""),
+func (d *Desk) askView(sid uint32) (bool, string) {
+	r, err := sendMessageTo(sid, "Удалённая помощь"+d.conf.wrap(" — ", ""),
 		"Оператор просит доступ к экрану: он будет видеть ваш экран и сможет управлять мышью и клавиатурой, передавать файлы.\n\nРазрешить?",
 		mbYesNo|mbIconQuest, 60*time.Second, true)
 	switch {
@@ -342,7 +338,7 @@ func (d *Desk) askView() (bool, string) {
 }
 
 // openView serves a live screen session: "OK" or "ERR <reason>" first, then the module's protocol.
-func (d *Desk) openView(ctx context.Context, tok string, ask bool) {
+func (d *Desk) openView(ctx context.Context, tok string, ask bool, want uint32) {
 	if tok == "" || len(tok) > 128 {
 		return
 	}
@@ -368,13 +364,21 @@ func (d *Desk) openView(ctx context.Context, tok string, ask bool) {
 		refuse(err.Error())
 		return
 	}
+	if want == 0 {
+		want = d.sessWant.Load()
+	}
+	sid, err := d.sessionFor(want)
+	if err != nil {
+		refuse(err.Error())
+		return
+	}
 	if ask {
-		if ok, why := d.askView(); !ok {
+		if ok, why := d.askView(sid); !ok {
 			refuse(why)
 			return
 		}
 	}
-	p, err := d.startModule(exe)
+	p, err := d.startModule(exe, sid)
 	if err != nil {
 		refuse("модуль не запустился: " + err.Error())
 		return
@@ -397,6 +401,11 @@ func (d *Desk) openView(ctx context.Context, tok string, ask bool) {
 	}()
 	if _, err := ws.Write([]byte("OK\n")); err != nil {
 		return
+	}
+	if d.service { // before the module's own messages: what the viewer's session list shows
+		if _, err := ws.Write(sessionsInfo(listSessions(), sid)); err != nil {
+			return
+		}
 	}
 	go d.moduleLog(p.stderr)
 	done := make(chan struct{}, 2)

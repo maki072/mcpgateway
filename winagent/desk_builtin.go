@@ -19,6 +19,8 @@ const deskHelpText = `mcpdesk (remote help over the gateway link) adds:
   mcpwin diag                 network diagnostics (DNS, router, internet, gateway)
   mcpwin sysinfo              hardware and system summary
   mcpwin screens              displays and their coordinates
+  mcpwin sessions             Windows sessions (console, RDP) and the one in use
+  mcpwin session <id|0>       (write) work in that session; 0: automatic (service only)
   mcpwin screenshot [display] [maxwidth] [quality]   JPEG (with a length-prefixed JSON header) on stdout
   mcpwin message <text>       (write) show a message on the user's screen
   mcpwin ask [seconds] <text> (write) Yes/No question on the user's screen; prints yes, no or timeout
@@ -72,6 +74,17 @@ func (d *Desk) builtin(ctx context.Context, x *sess, sub, rest string, ch ssh.Ch
 		}
 		ch.Write(b)
 		return 0, true
+	case "sessions":
+		sid, err := d.userSession()
+		if err != nil {
+			fmt.Fprintln(ch, err.Error())
+		}
+		list := listSessions()
+		if !d.service {
+			io.WriteString(ch, "window mode: only the session the program runs in; install the service to choose\n")
+		}
+		io.WriteString(ch, sessionsText(list, sid, d.sessWant.Load()))
+		return 0, true
 	case "screenshot":
 		b, err := d.ui("screenshot", strings.Fields(rest), nil)
 		if err != nil {
@@ -109,12 +122,30 @@ func (d *Desk) builtin(ctx context.Context, x *sess, sub, rest string, ch ssh.Ch
 	}
 	if !rw {
 		switch sub {
-		case "message", "ask", "input", "elevate", "restorepoint", "selfupdate", "service":
+		case "session", "message", "ask", "input", "elevate", "restorepoint", "selfupdate", "service":
 			return deny("denied (read mode): 'mcpwin %s' needs the write key", sub), true
 		}
 		return 0, false
 	}
 	switch sub {
+	case "session":
+		n, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 32)
+		if err != nil {
+			return deny("usage: mcpwin session <id|0>"), true
+		}
+		if !d.service {
+			return deny("choosing a session needs the service (mcpwin service install)"), true
+		}
+		if n != 0 {
+			if _, err := d.sessionFor(uint32(n)); err != nil {
+				return fail(err), true
+			}
+		}
+		d.sessWant.Store(uint32(n))
+		d.addLog("write", "оператор выбрал сеанс Windows: "+strconv.FormatUint(n, 10))
+		sid, _ := d.userSession()
+		io.WriteString(ch, sessionsText(listSessions(), sid, uint32(n)))
+		return 0, true
 	case "message":
 		if strings.TrimSpace(rest) == "" {
 			return deny("usage: mcpwin message <text>"), true

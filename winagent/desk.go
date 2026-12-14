@@ -71,15 +71,16 @@ type Desk struct {
 	exe     string
 	key     ssh.Signer
 
-	mu      sync.Mutex
-	st      DeskState
-	logs    []logLine
-	streams map[net.Conn]struct{}
-	notify  chan struct{}
-	poke    chan struct{} // reconnect now
-	ctrlOut chan any
-	lastAct atomic.Int64
-	chatNew atomic.Bool // an operator message the window has not shown yet
+	mu       sync.Mutex
+	st       DeskState
+	logs     []logLine
+	streams  map[net.Conn]struct{}
+	notify   chan struct{}
+	poke     chan struct{} // reconnect now
+	ctrlOut  chan any
+	lastAct  atomic.Int64
+	chatNew  atomic.Bool   // an operator message the window has not shown yet
+	sessWant atomic.Uint32 // the Windows session the operator picked with rd op=session (0: automatic)
 }
 
 func newDesk(conf *DeskConf, service bool, dataDir, exe string) (*Desk, error) {
@@ -202,19 +203,20 @@ func (d *Desk) connDelta(n int) {
 // ---- control link ----
 
 type ctrlMsg struct {
-	T     string `json:"t"`
-	Nonce string `json:"nonce,omitempty"`
-	ID    int    `json:"id,omitempty"`
-	Tok   string `json:"tok,omitempty"`
-	Msg   string `json:"msg,omitempty"`
-	Note  string `json:"note,omitempty"`
-	Dial  string `json:"dial,omitempty"` // open: host:port of a device on this PC's network to relay to
-	Kind  string `json:"kind,omitempty"` // open: "" (SSH), "module" (the gateway checks or pushes the view module), "view" (live screen)
-	Sha   string `json:"sha,omitempty"`  // module: SHA-256 of the gateway's build
-	Size  int    `json:"size,omitempty"` // module: its size
-	Ask   bool   `json:"ask,omitempty"`  // view: ask the user first
-	Text  string `json:"text,omitempty"` // chat
-	Seq   int64  `json:"seq,omitempty"`
+	T       string `json:"t"`
+	Nonce   string `json:"nonce,omitempty"`
+	ID      int    `json:"id,omitempty"`
+	Tok     string `json:"tok,omitempty"`
+	Msg     string `json:"msg,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Dial    string `json:"dial,omitempty"`    // open: host:port of a device on this PC's network to relay to
+	Kind    string `json:"kind,omitempty"`    // open: "" (SSH), "module" (the gateway checks or pushes the view module), "view" (live screen)
+	Sha     string `json:"sha,omitempty"`     // module: SHA-256 of the gateway's build
+	Size    int    `json:"size,omitempty"`    // module: its size
+	Ask     bool   `json:"ask,omitempty"`     // view: ask the user first
+	Session uint32 `json:"session,omitempty"` // view: the Windows session to show (0: the agent chooses)
+	Text    string `json:"text,omitempty"`    // chat
+	Seq     int64  `json:"seq,omitempty"`
 }
 
 type helloMsg struct {
@@ -485,7 +487,7 @@ func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
 				case m.Kind == "module":
 					go d.openModule(ctx, m.Tok, m.Sha, m.Size)
 				case m.Kind == "view":
-					go d.openView(ctx, m.Tok, m.Ask)
+					go d.openView(ctx, m.Tok, m.Ask, m.Session)
 				case m.Kind != "":
 					// a newer gateway asks for something this agent does not know
 				case m.Dial != "":
