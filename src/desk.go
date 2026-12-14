@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -46,6 +47,8 @@ type DeskCfg struct {
 	MaxOnline  int      `json:"max_online"`  // default 300
 	ForgetDays int      `json:"forget_days"` // ids never used by the operator are dropped after this many days offline, default 30
 	TLSPin     []string `json:"tls_pin"`     // optional SPKI SHA-256 pins handed to agents
+	ViewBinary string   `json:"view_binary"` // mcp016view.exe: the screen-control module, pushed to agents on demand; empty = no live control
+	OpBinary   string   `json:"op_binary"`   // mcp016op.exe: the operator app, served from the web UI
 }
 
 func (c *Config) deskDefaults() error {
@@ -111,6 +114,9 @@ type deskAgent struct {
 	Used     bool      `json:"used,omitempty"` // the operator opened a session at least once
 	Elevated bool      `json:"elevated"`
 	HW       *deskHW   `json:"hw,omitempty"`
+	Fav      bool      `json:"fav,omitempty"`       // operator's favourite
+	AskView  bool      `json:"ask_view,omitempty"`  // ask the user before screen control even when the service runs
+	ChatRead int64     `json:"chat_read,omitempty"` // the operator has read the chat up to this message
 }
 
 type deskLive struct {
@@ -124,6 +130,7 @@ type deskLive struct {
 	sessions int
 	elevated bool
 	user     string
+	viewing  int // live screen sessions
 	done     chan struct{}
 }
 
@@ -150,11 +157,18 @@ type deskHub struct {
 	regTimes map[string][]time.Time // ip -> new registrations
 	dlTimes  map[string][]time.Time
 	shots    map[int]shotGeom
+	chats    map[int][]chatMsg
+	chatT    map[string][]time.Time
 	dirty    bool
 	binMu    sync.Mutex
-	binCache [2][]byte // [1] is the quiet build
-	binMod   [2]time.Time
-	binSum   [2]string
+	binCache [4][]byte // [quiet + 2*full]
+	binMod   [4]time.Time
+	binModV  [4]time.Time // module time of a full build
+	binSum   [4]string
+	modMu    sync.Mutex
+	mod      []byte // the view module, cached
+	modSum   string
+	modTime  time.Time
 }
 
 func readPub(path string) (string, error) {
@@ -172,7 +186,7 @@ func readPub(path string) (string, error) {
 func newDeskHub(a *App) (*deskHub, error) {
 	cfg := a.cfg.Desk
 	h := &deskHub{a: a, cfg: cfg, agents: map[int]*deskAgent{}, byKey: map[string]int{}, live: map[int]*deskLive{},
-		pending: map[string]chan net.Conn{}, regTimes: map[string][]time.Time{}, dlTimes: map[string][]time.Time{}, shots: map[int]shotGeom{}}
+		pending: map[string]chan net.Conn{}, regTimes: map[string][]time.Time{}, dlTimes: map[string][]time.Time{}, shots: map[int]shotGeom{}, chats: map[int][]chatMsg{}, chatT: map[string][]time.Time{}}
 	var err error
 	if h.nets, err = parseCIDRs(cfg.AgentCIDRs); err != nil {
 		return nil, err
@@ -198,6 +212,7 @@ func newDeskHub(a *App) (*deskHub, error) {
 	if _, err := os.Stat(cfg.Binary); err != nil {
 		return nil, fmt.Errorf("desk binary: %w", err)
 	}
+	h.loadChats()
 	if err := h.writeKnownHosts(); err != nil {
 		return nil, err
 	}
@@ -315,9 +330,9 @@ func (h *deskHub) routes(m *http.ServeMux) {
 	}))
 	m.HandleFunc("/agent/link", g(h.handleLink))
 	m.HandleFunc("/agent/stream", g(h.handleStream))
-	m.HandleFunc("/dl/mcp016desk.exe", g(h.handleDownload))
-	m.HandleFunc("/dl/mcpdesk.exe", g(h.handleDownload)) // links from v0.3.0
-	m.HandleFunc("/dl/help.exe", g(h.handleDownload))    // quiet build: no server name or address on the PC
+	for p := range deskDownloads {
+		m.HandleFunc(p, g(h.handleDownload))
+	}
 	m.HandleFunc("/{$}", g(h.handlePage))
 }
 
@@ -360,6 +375,8 @@ type agentState struct {
 	Paused   bool   `json:"paused"`
 	Sessions int    `json:"sessions"`
 	User     string `json:"user"`
+	Text     string `json:"text"`    // chat
+	Viewing  int    `json:"viewing"` // live screen sessions
 }
 
 func (h *deskHub) assignLocked(want int) (int, error) {
@@ -473,6 +490,10 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 	if err := enc.Encode(map[string]any{"t": "welcome", "id": id}); err != nil {
 		return
 	}
+	h.mu.Lock()
+	h.chatLocked(id)
+	h.chatDeliverLocked(id) // messages written while the PC was offline
+	h.mu.Unlock()
 	go func() { // writer: queued messages and a ping every 30 s
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
@@ -502,9 +523,17 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(raw, &st) != nil {
 			return
 		}
-		if st.T == "state" {
+		switch st.T {
+		case "chat", "call":
+			h.mu.Lock()
+			ok := rateOK(h.chatT, strconv.Itoa(id), 30, time.Minute)
+			h.mu.Unlock()
+			if ok {
+				h.chatFromAgent(id, st.Text, st.T == "call")
+			}
+		case "state":
 			lv.mu.Lock()
-			lv.paused, lv.sessions, lv.elevated = st.Paused, st.Sessions, st.Elevated
+			lv.paused, lv.sessions, lv.elevated, lv.viewing = st.Paused, st.Sessions, st.Elevated, st.Viewing
 			if st.User != "" {
 				lv.user = clipS(st.User, 96)
 			}
@@ -621,6 +650,11 @@ func (h *deskHub) openRelay(ctx context.Context, id int, target string) (net.Con
 }
 
 func (h *deskHub) openStreamTo(id int, dial string) (net.Conn, error) {
+	return h.openStreamMsg(id, func(tok string) any { return deskOpenMsg(tok, dial) }, 20*time.Second)
+}
+
+// openStreamMsg asks pc-<id> for a stream with the given open message and waits up to wait for it.
+func (h *deskHub) openStreamMsg(id int, msg func(tok string) any, wait time.Duration) (net.Conn, error) {
 	h.mu.Lock()
 	lv := h.live[id]
 	if lv == nil {
@@ -650,7 +684,7 @@ func (h *deskHub) openStreamTo(id int, dial string) (net.Conn, error) {
 		h.mu.Unlock()
 	}()
 	select {
-	case lv.out <- deskOpenMsg(tok, dial):
+	case lv.out <- msg(tok):
 	case <-time.After(5 * time.Second):
 		return nil, errors.New("agent link is busy")
 	}
@@ -659,7 +693,7 @@ func (h *deskHub) openStreamTo(id int, dial string) (net.Conn, error) {
 		return c, nil
 	case <-lv.done:
 		return nil, fmt.Errorf("pc-%05d went offline", id)
-	case <-time.After(20 * time.Second):
+	case <-time.After(wait):
 		return nil, fmt.Errorf("pc-%05d did not open a session in time", id)
 	}
 }
@@ -794,10 +828,25 @@ func (h *deskHub) maintain() {
 
 // ---- download ----
 
+// binary is the agent as served: the program, then (full builds) the view module ("MCPVIEW1" block),
+// then the configuration block ("MCPDESK1"). quiet = no server name or address on the PC.
 func (h *deskHub) binary(quiet ...bool) ([]byte, string, error) {
+	return h.build(len(quiet) > 0 && quiet[0], false)
+}
+
+func (h *deskHub) build(quiet, full bool) ([]byte, string, error) {
 	v := 0
-	if len(quiet) > 0 && quiet[0] {
+	if quiet {
 		v = 1
+	}
+	var mod []byte
+	var modT time.Time
+	if full {
+		v += 2
+		var err error
+		if mod, _, modT, err = h.module(); err != nil {
+			return nil, "", err
+		}
 	}
 	h.binMu.Lock()
 	defer h.binMu.Unlock()
@@ -805,7 +854,7 @@ func (h *deskHub) binary(quiet ...bool) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	if h.binCache[v] != nil && st.ModTime().Equal(h.binMod[v]) {
+	if h.binCache[v] != nil && st.ModTime().Equal(h.binMod[v]) && modT.Equal(h.binModV[v]) {
 		return h.binCache[v], h.binSum[v], nil
 	}
 	b, err := os.ReadFile(h.cfg.Binary)
@@ -816,15 +865,29 @@ func (h *deskHub) binary(quiet ...bool) ([]byte, string, error) {
 		return nil, "", errors.New("desk binary is not a Windows program")
 	}
 	trailer, _ := json.Marshal(map[string]any{"url": h.cfg.AgentURL, "name": h.cfg.Name,
-		"ro_keys": []string{h.roPub}, "rw_keys": []string{h.rwPub}, "tls_pin": h.cfg.TLSPin, "hide": v == 1})
-	out := make([]byte, 0, len(b)+len(trailer)+12)
+		"ro_keys": []string{h.roPub}, "rw_keys": []string{h.rwPub}, "tls_pin": h.cfg.TLSPin, "hide": quiet})
+	out := make([]byte, 0, len(b)+len(mod)+len(trailer)+24)
 	out = append(out, b...)
+	if full {
+		out = append(out, mod...)
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(mod)))
+		out = append(out, "MCPVIEW1"...)
+	}
 	out = append(out, trailer...)
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(trailer)))
 	out = append(out, "MCPDESK1"...)
 	sum := sha256.Sum256(out)
-	h.binCache[v], h.binMod[v], h.binSum[v] = out, st.ModTime(), hex.EncodeToString(sum[:])
+	h.binCache[v], h.binMod[v], h.binModV[v], h.binSum[v] = out, st.ModTime(), modT, hex.EncodeToString(sum[:])
 	return out, h.binSum[v], nil
+}
+
+// deskDownloads: path -> quiet, full.
+var deskDownloads = map[string][2]bool{
+	"/dl/mcp016desk.exe":      {false, false},
+	"/dl/mcpdesk.exe":         {false, false}, // links from v0.3.0
+	"/dl/help.exe":            {true, false},  // quiet build: no server name or address on the PC
+	"/dl/mcp016desk-full.exe": {false, true},  // with the screen-control module inside
+	"/dl/help-full.exe":       {true, true},
 }
 
 func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -836,17 +899,21 @@ func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many downloads, try later", http.StatusTooManyRequests)
 		return
 	}
-	quiet := r.URL.Path == "/dl/help.exe"
-	b, _, err := h.binary(quiet)
+	kind, known := deskDownloads[r.URL.Path]
+	if !known || kind[1] && h.cfg.ViewBinary == "" {
+		http.NotFound(w, r)
+		return
+	}
+	b, _, err := h.build(kind[0], kind[1])
 	if err != nil {
 		log.Printf("desk download: %v", err)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
-	fn := "mcp016desk.exe"
-	if quiet {
-		fn = "help.exe"
+	fn := path.Base(r.URL.Path)
+	if fn == "mcpdesk.exe" {
+		fn = "mcp016desk.exe"
 	}
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+fn+"\"")
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
@@ -856,29 +923,42 @@ func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
 const deskPage = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Удалённая помощь · {{name}}</title><style>
 body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0d1117;color:#e6edf3;display:flex;min-height:100vh;align-items:center;justify-content:center}
-main{max-width:560px;padding:32px;margin:16px;background:#161b22;border:1px solid #30363d;border-radius:14px}
+main{max-width:600px;padding:32px;margin:16px;background:#161b22;border:1px solid #30363d;border-radius:14px}
 h1{margin:0 0 4px;font-size:26px}.sub{color:#8b949e;margin:0 0 24px}
 a.btn{display:inline-block;background:#238636;color:#fff;text-decoration:none;font-weight:600;padding:14px 26px;border-radius:10px;font-size:18px}
 a.btn.alt{background:#30363d}a.btn.alt:hover{background:#3d444d}
 .btns{display:flex;flex-wrap:wrap;gap:10px}.btns a.btn{margin:0}.btns a.btn small{display:block;font-size:12px;font-weight:400;opacity:.85}
+.full{margin-top:12px;font-size:14px;color:#8b949e}.full a{color:#56d4dd}
 a.btn:hover{background:#2ea043}ol{padding-left:22px;margin:24px 0}li{margin:8px 0}.small{color:#8b949e;font-size:13px;word-break:break-all}
 b{color:#56d4dd}</style></head><body><main>
 <h1>◆ Удалённая помощь</h1><p class="sub">сервер {{name}}</p>
 <div class="btns"><a class="btn" href="/dl/mcp016desk.exe">Скачать для Windows<small>показывает имя сервера</small></a>
 <a class="btn alt" href="/dl/help.exe">Скачать для Windows (скрытая)<small>без имени и адреса сервера</small></a></div>
+{{full}}
 <ol><li>Скачайте и запустите программу (<b>mcp016desk.exe</b> или <b>help.exe</b>). Windows спросит разрешение на права администратора — лучше разрешить, но можно и отказаться.</li>
 <li>В окне программы появится <b>ID из 5 цифр</b> — назовите его оператору (кнопка «Копировать ID» скопирует его).</li>
 <li>Пока окно открыто, оператор может помочь. Все его действия видны в окне; <b>P</b> — пауза, закрыть окно — отключить доступ.</li></ol>
-<p class="small">Если Windows предупредит о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».<br>SHA-256: {{sum}}<br>SHA-256 (скрытая): {{sum2}}</p>
+<p class="small">Если Windows предупредит о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».<br>{{sums}}</p>
 </main></body></html>`
 
+const deskPageFull = `<div class="full">С модулем управления экраном внутри (не нужно докачивать): <a href="/dl/mcp016desk-full.exe">обычная</a> · <a href="/dl/help-full.exe">скрытая</a></div>`
+
 func (h *deskHub) handlePage(w http.ResponseWriter, r *http.Request) {
-	_, sum, err := h.binary()
-	_, sum2, err2 := h.binary(true)
-	if err != nil || err2 != nil {
-		sum, sum2 = "недоступно", "недоступно"
+	var sums []string
+	full := ""
+	variants := [][3]any{{"SHA-256", false, false}, {"SHA-256 (скрытая)", true, false}}
+	if h.cfg.ViewBinary != "" {
+		full = deskPageFull
+		variants = append(variants, [3]any{"SHA-256 (полная)", false, true}, [3]any{"SHA-256 (скрытая полная)", true, true})
 	}
-	page := strings.NewReplacer("{{name}}", htmlEsc(h.cfg.Name), "{{sum}}", sum, "{{sum2}}", sum2).Replace(deskPage)
+	for _, v := range variants {
+		_, sum, err := h.build(v[1].(bool), v[2].(bool))
+		if err != nil {
+			sum = "недоступно"
+		}
+		sums = append(sums, v[0].(string)+": "+sum)
+	}
+	page := strings.NewReplacer("{{name}}", htmlEsc(h.cfg.Name), "{{full}}", full, "{{sums}}", strings.Join(sums, "<br>")).Replace(deskPage)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, page)
 }

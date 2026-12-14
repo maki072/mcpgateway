@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/binary"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,6 +37,64 @@ func TestRelayAllowed(t *testing.T) {
 		"127.0.0.1": false, "8.8.8.8": false, "::1": false, "224.0.0.1": false, "0.0.0.0": false} {
 		if relayAllowed(net.ParseIP(s)) != ok {
 			t.Errorf("relayAllowed(%s)", s)
+		}
+	}
+}
+
+// A full build carries the screen module before the configuration block; hiding the name must keep it.
+func TestEmbeddedModuleHide(t *testing.T) {
+	mod := []byte("MZ-module-bytes")
+	js := `{"url":"https://gw.example","name":"secret"}`
+	img := append([]byte("MZ-agent"), mod...)
+	img = binary.LittleEndian.AppendUint32(img, uint32(len(mod)))
+	img = append(img, viewMagic...)
+	img = append(img, js...)
+	img = binary.LittleEndian.AppendUint32(img, uint32(len(js)))
+	img = append(img, deskMagic...)
+	hidden, err := withHide(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range [][]byte{img, hidden} {
+		p := filepath.Join(t.TempDir(), "a.exe")
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := embeddedModule(p)
+		if err != nil || string(got) != string(mod) {
+			t.Fatalf("module %q %v", got, err)
+		}
+	}
+	// a plain build has no module
+	p := filepath.Join(t.TempDir(), "b.exe")
+	plain := append([]byte("MZ-agent"), js...)
+	plain = binary.LittleEndian.AppendUint32(plain, uint32(len(js)))
+	plain = append(plain, deskMagic...)
+	_ = os.WriteFile(p, plain, 0o600)
+	if got, err := embeddedModule(p); got != nil || err != nil {
+		t.Fatalf("plain build: %q %v", got, err)
+	}
+}
+
+// The screen-consent question and the chat show no server name in the hidden version.
+func TestHideViewAndChat(t *testing.T) {
+	c, err := parseDeskConf([]byte(`{"url":"https://gw.example","name":"secret","hide":true,"ro_keys":["k"],"rw_keys":["k"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title := "Удалённая помощь" + c.wrap(" — ", ""); title != "Удалённая помощь" {
+		t.Fatalf("title %q", title)
+	}
+	// new user-facing code must use wrap()/wrapHost(), never the name or address directly
+	for _, f := range []string{"desk_view.go", "desk_ui_chat.go"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"conf.Name", "conf.host", "conf.URL"} {
+			if strings.Contains(string(b), bad) {
+				t.Errorf("%s uses %s: show it through wrap()/wrapHost()", f, bad)
+			}
 		}
 	}
 }

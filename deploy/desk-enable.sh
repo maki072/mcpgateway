@@ -1,6 +1,7 @@
 #!/bin/bash
 # Upgrade mcpgw and turn on remote help (mcpdesk). Run inside the gateway container as root,
-# from a directory that holds mcpgw-linux-amd64 and mcpwin-windows-amd64.exe.
+# from a directory that holds mcpgw-linux-amd64 and mcpwin-windows-amd64.exe (and, for screen control,
+# mcp016view-windows-amd64.exe and mcp016op-windows-amd64.exe).
 # Keeps backups and rolls back if the new gateway does not come up.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,6 +16,10 @@ cp -a $CONF $CONF.bak-$ts
 
 install -d -m 0755 $SHARE
 install -m 0644 mcpwin-windows-amd64.exe $SHARE/mcpwin-windows-amd64.exe
+# v0.7.0+: screen control module and the operator app (optional files)
+for f in mcp016view-windows-amd64.exe mcp016op-windows-amd64.exe; do
+  if [ -f $f ]; then install -m 0644 $f $SHARE/$f; fi
+done
 for r in ro rw; do
   f=$KEYS/desk_$r
   [ -f "$f" ] || ssh-keygen -q -t ed25519 -N "" -C "mcpgw-desk-$r" -f "$f"
@@ -25,6 +30,13 @@ if ! grep -q '"desk"' $CONF; then
   # AGENT_URL: what agents dial when public_url is not reachable from outside as is
   AU="${AGENT_URL:-}" perl -0pi -e '$au = $ENV{AU} ? qq(\n    "agent_url": "$ENV{AU}",) : ""; s/\A\s*\{/{\n  "desk": {$au\n    "binary": "\/usr\/local\/share\/mcpgw\/mcpwin-windows-amd64.exe",\n    "ro_key": "\/etc\/mcpgw\/keys\/desk_ro",\n    "rw_key": "\/etc\/mcpgw\/keys\/desk_rw"\n  },/' $CONF
 fi
+# v0.7.0+: point the desk block at the screen module and the operator app when they are installed
+for kv in view_binary:mcp016view-windows-amd64.exe op_binary:mcp016op-windows-amd64.exe; do
+  k=${kv%%:*}; f=${kv#*:}
+  if [ -f $SHARE/$f ] && ! grep -q "\"$k\"" $CONF; then
+    K="$k" F="$SHARE/$f" perl -0pi -e 's/("desk":\s*\{)/$1\n    "$ENV{K}": "$ENV{F}",/' $CONF
+  fi
+done
 
 # v0.3.2+: the web UI changes the passphrase in place, so auth.json (only) must be writable for the service
 UNIT=/etc/systemd/system/mcpgw.service

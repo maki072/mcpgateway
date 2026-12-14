@@ -31,6 +31,8 @@ The gateway gives the assistant five tools, a searchable knowledge base about yo
 | `bin/mcpgw-linux-amd64` | Prebuilt Linux binary, checksum in `bin/SHA256SUMS` |
 | `winagent/` | `mcpwin`, the agent for Windows hosts (separate Go module) |
 | `bin/mcpwin-windows-amd64.exe` | Prebuilt agent, checksum in `bin/SHA256SUMS` |
+| `winagent/view/` | `mcp016view`, the screen-control module (live screen, input, files), downloaded by the agent on demand |
+| `opapp/` | `mcp016op`, the operator's Windows app (WebView2 window over the web UI, direct connections) |
 | `deploy/` | systemd units, nftables rules, LXC install script, certificate renewal scripts, `mcp-ro-shell`, `config.example.json` |
 
 ## Build
@@ -44,8 +46,16 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.6.5:
-`aea3f64458057ac69f95145d4c63c587385bf627dcd6bfc9ee4b01880e18034f`
+Expected SHA-256 for v0.7.0:
+`323dbd1ef2416015133d11da85e84955ed488ed27dffea2c4e5628003f264ea9`
+
+Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
+
+```
+cd winagent && go build -buildvcs=false -trimpath -ldflags="-s -w" -o ../bin/mcpwin-windows-amd64.exe .
+cd winagent && go build -buildvcs=false -trimpath -ldflags="-s -w -H windowsgui" -o ../bin/mcp016view-windows-amd64.exe ./view
+cd opapp    && go build -buildvcs=false -trimpath -ldflags="-s -w -H windowsgui" -o ../bin/mcp016op-windows-amd64.exe .
+```
 
 ## Test
 
@@ -134,7 +144,7 @@ The same `mcpwin` binary has a second role: a remote-help agent for desktop PCs,
 
 **Service.** Button `S` installs the agent as the `mcp016desk` Windows service (unattended access, survives reboots; the exe goes to `%ProgramFiles%\mcp016desk`, data to `%ProgramData%\mcpdesk`). Screenshots, input, clipboard and messages then run through a helper in the user's session. The window then shows the service's state (ID, link, operator, log) and its buttons (pause, diagnostics, reconnect) go to the service: it publishes its status in `%ProgramData%\mcpdesk\public` (users: read only) and reads requests from `public\cmd.txt`, the one file there users may write. With the service installed, a shortcut «Удалённая помощь 016» on the shared desktop opens this window. The same button removes the service, and the window carries on by itself.
 
-**`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `screenshot` (returns the image, 1024 px wide by default; `region=[x,y,w,h]` in the last picture zooms in at native resolution), `input` (mouse and keyboard in screenshot coordinates; `screenshot=true` returns the screen after it in the same call), `clipboard`, `message`, `ask` (a yes/no question to the user), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
+**`rd` tool operations:** `list`, `status`, `info`, `diag`, `screens`, `screenshot` (returns the image, 1024 px wide by default; `region=[x,y,w,h]` in the last picture zooms in at native resolution), `input` (mouse and keyboard in screenshot coordinates; `screenshot=true` returns the screen after it in the same call), `clipboard`, `message`, `ask` (a yes/no question to the user), `chat` (send a message to the user, or read the conversation), `elevate`, `restorepoint`, `service`, `update` (upload a new exe; it must belong to the same gateway), `note`, `forget`. Commands and files go through `ssh` with host `pc-<id>`.
 
 ### Gateway setup
 
@@ -154,9 +164,26 @@ Optional: `name` (shown to users, default the host of `public_url`), `agent_url`
 
 End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2E=1 go test -run DeskE2E .`
 
-**Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del cannot be sent.
+**Live screen control (`mcp016view`).** The operator opens a PC's screen from the web UI («Компьютеры» → «🖥 Экран», page `/ui/view?id=<id>`) or from the operator app; both have the same features. The screen module is a separate exe so that the agent stays small: the gateway pushes it to the PC on the first screen session (checked by SHA-256, kept in `%LOCALAPPDATA%\mcpdesk\modules` or, for the service, next to the service exe), or it comes inside the *full* downloads `/dl/mcp016desk-full.exe` and `/dl/help-full.exe` (the hidden full build keeps `"hide": true` like `help.exe`). The window version always asks the user (Yes/No, 60 s); the service asks only if the PC has «спрашивать пользователя» ticked. An orange frame around the screen shows the session; the agent's window logs it.
+
+- Picture: codec chosen automatically — AV1 on the GPU, H.264 on the GPU (NVIDIA, Intel, AMD through Media Foundation), Windows' software H.264, or lossless-ish tiles (PNG/JPEG) — and switchable by hand in the viewer. Capture by DXGI Desktop Duplication (GDI fallback); it follows the secure desktop, so UAC prompts and the lock screen are visible when the service runs. Flow control by viewer acknowledgements, bitrate adapts to the link; a still picture is sharpened by a lossless tile layer over the video. Browsers decode with WebCodecs (Chrome, Edge, Firefox 130+, Safari 17+); without it the viewer switches to tiles.
+- Input: mouse, wheel, keyboard by scan code (the PC's own layout applies), «Напечатать текст» for any text, Win/Alt+Tab and others in full screen (Keyboard Lock) or in the app, Ctrl+Alt+Del when the service runs. Clipboard text both ways. Several monitors, scale 100/75/50 %, view-only mode.
+- Files: browse the PC's disks, download, upload (button or drag and drop onto the screen), new folder, rename, delete.
+- Chat: the operator writes in the web UI, the viewer or with `rd op=chat`; the user sees it in the agent's window (key «Чат»; the service shows a message box) and answers there or presses «Позвать оператора». Messages to an offline PC are delivered when it connects; history is kept per PC (`desk_chat/`, last 300). Unread messages mark the «Компьютеры» tab and raise a notice in the app.
+- Operator app `mcp016op.exe` (`/ui/api/opapp`, after login): the gateway's web UI in a WebView2 window with the address built in, the list of PCs with search, names, notes and favourites (★), each screen in its own window, notices about chat messages, Win/Alt+Tab sent to the PC. **Direct connection**: when the PC can reach the operator's machine (same LAN, VPN, or a port the operator's router opened by UPnP), the app listens with a throw-away TLS certificate, the offer (addresses, fingerprint, one-time token) goes to the PC through the gateway session, and the module dials out to the app; picture and input then skip the gateway, and fall back to it if the direct link breaks. Windows asks once to allow the app through the firewall.
+- Config: `"view_binary": "/usr/local/share/mcpgw/mcp016view-windows-amd64.exe"` and `"op_binary": "/usr/local/share/mcpgw/mcp016op-windows-amd64.exe"` in the `desk` block (`deploy/desk-enable.sh` sets them when the files are there). Screen sessions need agent 0.3.0+ (`rd op=update`).
+
+**Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.7.0
+- Live screen control for remote-help PCs: viewer page `/ui/view` and the `mcp016view` module (H.264/AV1 on the GPU, software H.264 or tiles, chosen automatically or by hand; input, clipboard, files, several monitors, secure desktop). Agents get the module on demand; full downloads `/dl/mcp016desk-full.exe` and `/dl/help-full.exe` carry it inside. The main page lists the SHA-256 of all four downloads.
+- Chat between the operator and the user at the PC (web UI, viewer, `rd op=chat`, agent window), with unread marks and notices.
+- «Компьютеры»: favourites, «Экран» button, chat, the «спрашивать пользователя» setting per PC, links to the full builds and the operator app.
+- Operator app `mcp016op` (Windows, WebView2) with direct connections over LAN/VPN/UPnP.
+- Logins from trusted networks are locked per address after 5 failures (was: one lock for everyone).
+- `mcpwin` v0.3.0: screen sessions (module download, start in the user's session from the service, consent question, orange frame), chat screen, service commands `chat` and `call`.
 
 ### v0.6.5
 - Device logins work with switch and router firmware that refuses a command on an open connection (`Session open refused by peer`): the gateway signs in again and keeps one interactive shell, typing commands into it (pager answered, echo and prompt removed; the result shows the prompt instead of an exit code; no `as_root`/`stdin` there).

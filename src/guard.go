@@ -199,16 +199,18 @@ func (a *App) checkLogin(ctx context.Context, r *http.Request, pass, code, tsTok
 		a.audit.log(m)
 	}
 	if a.isTrusted(ip) {
-		if locked, d := a.lim.locked(); locked {
+		// failures are counted per address here too: one bad device at home must not lock everyone out
+		il := a.ipl.get(ip)
+		if locked, d := il.locked(); locked {
 			ev("login_locked", nil)
 			return 429, fmt.Sprintf("Too many failed attempts. Try again in %d min.", int(d.Minutes())+1)
 		}
 		if !a.auth.verify(pass, code, !a.needCode(ip)) {
-			ev("login_fail", map[string]any{"lockout": a.lim.fail()})
+			ev("login_fail", map[string]any{"lockout": il.fail()})
 			time.Sleep(time.Second)
 			return 401, "Invalid credentials."
 		}
-		a.lim.ok()
+		il.ok()
 		ev("login_ok", map[string]any{"remote": false})
 		return 0, ""
 	}

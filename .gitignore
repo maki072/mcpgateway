@@ -26,3 +26,6 @@ audit.log
 *.zip
 tmp/# Local builds
 src/mcpgw.exe
+
+# Local builds of the agent
+winagent/mcpwin.exe

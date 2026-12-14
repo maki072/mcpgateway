@@ -24,6 +24,9 @@ import (
 //go:embed ui.html
 var uiHTML string
 
+//go:embed view.html
+var viewHTML string
+
 // uiTTL: no automatic sign-out while the gateway runs (the owner asked for it); "Выйти" or a passphrase change ends a session.
 const uiTTL = 30 * 24 * time.Hour
 
@@ -108,6 +111,10 @@ func (a *App) uiRoutes(m *http.ServeMux) {
 	m.HandleFunc("/ui/api/pcs", g(a.uiAuth(a.uiPCs)))
 	m.HandleFunc("/ui/api/password", g(a.uiAuth(a.uiPassword)))
 	m.HandleFunc("/ui/api/logins", g(a.uiAuth(a.uiLogins)))
+	m.HandleFunc("/ui/api/chat", g(a.uiAuth(a.uiChat)))
+	m.HandleFunc("/ui/api/view", g(a.uiAuth(a.uiView)))
+	m.HandleFunc("/ui/api/opapp", g(a.uiAuth(a.uiOpApp)))
+	m.HandleFunc("/ui/view", g(a.uiViewPage))
 }
 
 func jerr(w http.ResponseWriter, code int, msg string) {

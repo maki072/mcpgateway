@@ -110,6 +110,7 @@ type inputRecord struct {
 
 type uiEvent struct {
 	key    uint16 // virtual key (key down only)
+	ch     rune   // the character typed, if any
 	ctrl   bool
 	click  bool
 	move   bool
@@ -144,6 +145,9 @@ type consoleUI struct {
 	logScroll      int
 	svc            bool // the Windows service holds the link; this window shows its state and passes requests
 	svcAsked       time.Time
+	chatIn         []rune      // what the user is typing in the chat
+	chatSeen       int         // operator messages already shown (service mode)
+	svcQ           chan string // requests to the service, written one by one
 }
 
 func newConsoleUI(d *Desk) (*consoleUI, error) {
@@ -155,7 +159,8 @@ func newConsoleUI(d *Desk) (*consoleUI, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := &consoleUI{d: d, in: in, out: out, events: make(chan uiEvent, 64), hover: -1, screen: "main"}
+	u := &consoleUI{d: d, in: in, out: out, events: make(chan uiEvent, 64), hover: -1, screen: "main", chatSeen: -1, svcQ: make(chan string, 32)}
+	go u.svcWriter()
 	if err := windows.GetConsoleMode(in, &u.inMode); err != nil {
 		return nil, errors.New("no console window: start the program by double-clicking it")
 	}
@@ -215,8 +220,9 @@ func (u *consoleUI) readInput() {
 				down := *(*int32)(unsafe.Pointer(&rec.Ev[0]))
 				vk := *(*uint16)(unsafe.Pointer(&rec.Ev[6]))
 				ctl := *(*uint32)(unsafe.Pointer(&rec.Ev[12]))
+				chr := *(*uint16)(unsafe.Pointer(&rec.Ev[10]))
 				if down != 0 {
-					u.events <- uiEvent{key: vk, ctrl: ctl&(0x0008|0x0004) != 0}
+					u.events <- uiEvent{key: vk, ch: rune(chr), ctrl: ctl&(0x0008|0x0004) != 0}
 				}
 			case 2: // MOUSE_EVENT
 				x := int(*(*int16)(unsafe.Pointer(&rec.Ev[0])))
@@ -285,6 +291,8 @@ func (f *frame) buttonsRow(bs []button, hover int, base int) {
 			key = "Esc"
 		case b.key == 0x0D:
 			key = "Enter"
+		case b.key >= 0x70 && b.key <= 0x7B:
+			key = fmt.Sprintf("F%d", b.key-0x6F)
 		case b.key != 0:
 			key = string(rune(b.key))
 		}
@@ -328,6 +336,8 @@ func (u *consoleUI) render() {
 		u.drawDiag(f, h)
 	case "confirm-exit", "confirm-service", "confirm-unservice":
 		u.drawConfirm(f)
+	case "chat":
+		u.drawChat(f, h)
 	default:
 		u.drawMain(f, h)
 	}
@@ -499,6 +509,12 @@ func (u *consoleUI) drawMain(f *frame, h int) {
 			mark, col = "✉", cViolet
 		case "info":
 			mark, col = "•", cGreen
+		case "chat-op":
+			mark, col = "✉", cViolet
+			l.Text = cViolet + "Оператор: " + reset + l.Text
+		case "chat-me":
+			mark, col = "✉", cCyan
+			l.Text = cCyan + "Вы: " + reset + l.Text
 		}
 		f.add("  " + cDim + l.T.Format("15:04:05") + reset + " " + col + mark + reset + " " + cut(l.Text, f.w-15))
 	}
@@ -514,6 +530,7 @@ func (u *consoleUI) drawMain(f *frame, h int) {
 	} else {
 		bs = append(bs, button{label: "Пауза", key: 'P', act: func() { u.setPaused(true) }})
 	}
+	bs = append(bs, button{label: "Чат", key: 'T', act: u.openChat})
 	bs = append(bs, button{label: "Диагностика", key: 'D', act: u.openDiag})
 	if st.Link == linkReplaced || st.Link == linkForgotten || st.Link == linkOffline {
 		bs = append(bs, button{label: "Подключить", key: 'R', act: u.reconnect, style: "primary"})
@@ -769,6 +786,9 @@ func (u *consoleUI) uninstallService() {
 // ---- loops ----
 
 func (u *consoleUI) handle(e uiEvent) {
+	if u.screen == "chat" && e.key != 0 && u.chatKey(e) {
+		return
+	}
 	switch {
 	case e.resize:
 		u.write("\x1b[2J")
@@ -850,6 +870,7 @@ func (u *consoleUI) loop(ctx context.Context) bool {
 		if st.Link == linkReplaced && serviceState() == "running" {
 			return true
 		}
+		u.chatNotice()
 		u.render()
 		select {
 		case <-ctx.Done():
@@ -883,6 +904,7 @@ func (u *consoleUI) serviceMode(ctx context.Context) bool {
 			return true
 		}
 		u.syncService()
+		u.chatNotice()
 		u.render()
 		select {
 		case <-ctx.Done():
@@ -906,8 +928,10 @@ func upFirst(s string) string {
 // ---- service mode: the state comes from the service, requests go to it ----
 
 func (u *consoleUI) toService(cmd string) {
-	if err := sendServiceCmd(cmd); err != nil {
-		u.setFlash("служба не принимает команды: " + err.Error())
+	select {
+	case u.svcQ <- cmd:
+	default:
+		u.setFlash("служба не успевает принимать команды, попробуйте позже")
 		return
 	}
 	u.svcAsked = time.Now()

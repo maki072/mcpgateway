@@ -39,8 +39,8 @@ type ServiceStatus struct {
 
 func (d *Desk) writeServiceStatus() {
 	st, logs := d.snapshot()
-	if len(logs) > 40 {
-		logs = logs[len(logs)-40:]
+	if len(logs) > 80 {
+		logs = logs[len(logs)-80:]
 	}
 	b, _ := json.Marshal(ServiceStatus{DeskState: st, Log: logs, Updated: time.Now()})
 	p := statusFile()
@@ -84,7 +84,7 @@ func sendServiceCmd(cmd string) error {
 }
 
 func readServiceCmd() (seq, cmd string) {
-	b, _ := readSmallBytes(cmdFile(), 128)
+	b, _ := readSmallBytes(cmdFile(), 8<<10)
 	seq, cmd, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
 	return
 }
@@ -112,7 +112,17 @@ func (d *Desk) serviceCmds(ctx context.Context) {
 			continue
 		}
 		last = seq
+		if t, ok := strings.CutPrefix(cmd, "chat "); ok {
+			if err := d.sendChat(t, false); err != nil {
+				d.addLog("warn", err.Error())
+			}
+			continue
+		}
 		switch cmd {
+		case "call":
+			if err := d.sendChat("", true); err != nil {
+				d.addLog("warn", err.Error())
+			}
 		case "pause":
 			d.setPaused(true)
 			d.addLog("info", "доступ приостановлен пользователем")

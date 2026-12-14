@@ -62,6 +62,9 @@ type uiPC struct {
 	Since    time.Time `json:"since,omitempty"` // online since
 	Sessions int       `json:"sessions"`
 	Paused   bool      `json:"paused"`
+	Viewing  int       `json:"viewing"`
+	ViewOK   bool      `json:"view_ok"` // the agent can be controlled live
+	Unread   int       `json:"unread"`  // chat messages from the user the operator has not read
 }
 
 // uiPCs: GET lists the remote-help PCs; POST {op: note|forget, id, note} changes one.
@@ -78,6 +81,7 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 			Note    string `json:"note"`
 			Name    string `json:"name"`
 			Project string `json:"project"`
+			On      bool   `json:"on"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&x); err != nil {
 			jerr(w, 400, "bad request")
@@ -92,6 +96,10 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 			msg, err = a.deskProject(x.ID, x.Project)
 		case "note":
 			msg, err = a.deskNote(x.ID, x.Note)
+		case "fav":
+			msg, err = a.deskFlag(x.ID, "fav", x.On)
+		case "ask_view":
+			msg, err = a.deskFlag(x.ID, "ask_view", x.On)
 		case "forget":
 			msg, err = a.deskForget(x.ID)
 		default:
@@ -113,16 +121,27 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 		p.Key = fingerprint(ag.Key)
 		if lv := h.live[id]; lv != nil {
 			lv.mu.Lock()
-			p.Online, p.Since, p.Sessions, p.Paused, p.Elevated = true, lv.since, lv.sessions, lv.paused, lv.elevated
+			p.Online, p.Since, p.Sessions, p.Paused, p.Elevated, p.Viewing = true, lv.since, lv.sessions, lv.paused, lv.elevated, lv.viewing
+			p.ViewOK = h.cfg.ViewBinary != "" && !verLess(ag.Ver, viewMinVer)
 			if lv.user != "" {
 				p.User = lv.user
 			}
 			lv.mu.Unlock()
 		}
+		if _, loaded := h.chats[id]; loaded {
+			for _, m := range h.chats[id] {
+				if m.From == "user" && m.Seq > ag.ChatRead {
+					p.Unread++
+				}
+			}
+		}
 		out = append(out, p)
 	}
 	h.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].Fav != out[j].Fav {
+			return out[i].Fav
+		}
 		if out[i].Online != out[j].Online {
 			return out[i].Online
 		}
@@ -146,7 +165,7 @@ func (a *App) uiPCs(w http.ResponseWriter, r *http.Request) {
 		pl = append(pl, p)
 	}
 	sort.Strings(pl)
-	writeJSON(w, 200, map[string]any{"enabled": true, "pcs": out, "projects": pl, "download": "/dl/mcp016desk.exe"})
+	writeJSON(w, 200, map[string]any{"enabled": true, "pcs": out, "projects": pl, "download": "/dl/mcp016desk.exe", "view": h.cfg.ViewBinary != "", "opapp": h.cfg.OpBinary != ""})
 }
 
 // uiPassword changes the passphrase: needs the current one; other web sessions are signed out.

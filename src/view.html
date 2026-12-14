@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Экран</title>
+<style nonce="{{NONCE}}">
+:root{--bg:#0d1117;--fg:#e6edf3;--mut:#8b949e;--card:#161b22;--bd:#30363d;--ac:#2f81f7;--ok:#3fb950;--bad:#f85149;--warn:#d29922}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden}
+button,select,input,textarea{font:inherit;color:inherit}
+button,select{background:#21262d;border:1px solid var(--bd);border-radius:6px;padding:.25rem .55rem;cursor:pointer}
+button:hover{border-color:var(--ac)}button.on{background:var(--ac);border-color:var(--ac);color:#fff}
+button.dng{color:var(--bad);border-color:#5a2a2a}
+input,textarea{background:#0d1117;border:1px solid var(--bd);border-radius:6px;padding:.3rem .45rem}
+#bar{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;padding:.35rem .5rem;background:var(--card);border-bottom:1px solid var(--bd);position:relative;z-index:5}
+#bar .sep{width:1px;height:22px;background:var(--bd);margin:0 .15rem}
+#bar .sp{flex:1}
+#title{font-weight:600;margin-right:.3rem;white-space:nowrap}
+#st{color:var(--mut);font-size:.85em;white-space:nowrap}
+#st.ok{color:var(--ok)}#st.bad{color:var(--bad)}
+#stats{color:var(--mut);font-size:.8em;font-variant-numeric:tabular-nums;white-space:nowrap}
+#wrap{position:absolute;top:var(--barh,42px);left:0;right:0;bottom:0;display:flex}
+#stage{flex:1;position:relative;overflow:hidden;outline:none;background:#000}
+#stage.scroll{overflow:auto}
+#layers{position:absolute;left:0;top:0;transform-origin:0 0}
+#layers canvas{position:absolute;left:0;top:0;image-rendering:auto}
+#cur{position:absolute;left:0;top:0;pointer-events:none;display:none;transform-origin:0 0}
+#stage.ctl{cursor:none}#stage.vo{cursor:default}
+#msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+#msg div{background:rgba(22,27,34,.92);border:1px solid var(--bd);border-radius:10px;padding:1rem 1.3rem;max-width:34rem;text-align:center;pointer-events:auto}
+#side{width:min(420px,45vw);border-left:1px solid var(--bd);background:var(--card);display:none;flex-direction:column}
+#side.open{display:flex}
+#side h3{margin:0;padding:.5rem .7rem;font-size:.95rem;border-bottom:1px solid var(--bd);display:flex;gap:.4rem;align-items:center}
+#side h3 .sp{flex:1}
+.pane{flex:1;display:none;flex-direction:column;min-height:0}.pane.on{display:flex}
+#fpath{display:flex;gap:.3rem;padding:.4rem .6rem;border-bottom:1px solid var(--bd)}#fpath input{flex:1;min-width:0}
+#flist{flex:1;overflow:auto;padding:.2rem 0}
+#flist div.e{display:flex;gap:.5rem;padding:.22rem .7rem;cursor:default;align-items:baseline}
+#flist div.e:hover{background:#1f2630}#flist div.e.sel{background:#1c2b45}
+#flist .n{flex:1;word-break:break-all}#flist .s{color:var(--mut);font-size:.8em;white-space:nowrap}
+#fbtn{display:flex;flex-wrap:wrap;gap:.3rem;padding:.4rem .6rem;border-top:1px solid var(--bd)}
+#xfers{padding:0 .6rem .4rem;font-size:.85em}
+#xfers div{margin:.25rem 0}.pb{height:5px;background:#30363d;border-radius:3px;overflow:hidden}.pb i{display:block;height:100%;background:var(--ac)}
+#drop{position:absolute;inset:0;border:3px dashed var(--ac);background:rgba(47,129,247,.12);display:none;align-items:center;justify-content:center;font-size:1.2rem;z-index:4;pointer-events:none}
+#chatlog{flex:1;overflow:auto;padding:.5rem .7rem}
+#chatlog .m{margin:.35rem 0;max-width:90%;padding:.35rem .55rem;border-radius:8px;background:#21262d;white-space:pre-wrap;word-break:break-word}
+#chatlog .m.op{margin-left:auto;background:#1c2b45}#chatlog .m.call{border:1px solid var(--warn)}
+#chatlog .t{color:var(--mut);font-size:.75em}
+#chatin{display:flex;gap:.3rem;padding:.5rem .6rem;border-top:1px solid var(--bd)}#chatin textarea{flex:1;resize:none;height:3.2em}
+.badge{background:var(--bad);color:#fff;border-radius:9px;padding:0 .35rem;font-size:.75em;margin-left:.25rem}
+.menu{position:absolute;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:.3rem;display:none;flex-direction:column;gap:.2rem;z-index:9;box-shadow:0 6px 24px rgba(0,0,0,.5)}
+.menu.open{display:flex}.menu button{text-align:left}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div id="bar">
+  <span id="title">Экран</span><span id="st">подключаемся…</span>
+  <span class="sep"></span>
+  <select id="codec" title="Кодек: auto — лучший доступный"></select>
+  <select id="quality" title="Качество"><option value="1">низкое</option><option value="2" selected>обычное</option><option value="3">высокое</option></select>
+  <select id="fps" title="Кадров в секунду"><option>15</option><option selected>30</option><option>60</option></select>
+  <select id="scale" title="Масштаб передачи"><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option></select>
+  <select id="disp" title="Монитор"></select>
+  <span class="sep"></span>
+  <button id="bKeys" title="Сочетания клавиш">⌨ Клавиши</button>
+  <button id="bCtl" class="on" title="Управление мышью и клавиатурой (выключить — только просмотр)">🖱 Управление</button>
+  <button id="bClip" class="on" title="Общий буфер обмена">📋</button>
+  <button id="bFit" title="Вписать в окно / 1:1">⤢</button>
+  <button id="bFull" title="Во весь экран">⛶</button>
+  <span class="sep"></span>
+  <button id="bFiles">📁 Файлы</button>
+  <button id="bChat">💬 Чат<span id="unread" class="badge hide"></span></button>
+  <span class="sp"></span>
+  <span id="stats"></span>
+  <button id="bClose" class="dng" title="Отключиться">✕</button>
+</div>
+<div class="menu" id="keys">
+  <button data-k="cad">Ctrl+Alt+Del</button>
+  <button data-k="ControlLeft+ShiftLeft+Escape">Ctrl+Shift+Esc (диспетчер задач)</button>
+  <button data-k="MetaLeft">Win (меню Пуск)</button>
+  <button data-k="MetaLeft+KeyR">Win+R (выполнить)</button>
+  <button data-k="MetaLeft+KeyE">Win+E (проводник)</button>
+  <button data-k="MetaLeft+KeyD">Win+D (рабочий стол)</button>
+  <button data-k="MetaLeft+KeyL">Win+L (блокировка)</button>
+  <button data-k="AltLeft+Tab">Alt+Tab</button>
+  <button data-k="AltLeft+F4">Alt+F4</button>
+  <button data-k="PrintScreen">PrintScreen</button>
+  <button data-k="type">Напечатать текст…</button>
+  <button data-k="shot">Сохранить снимок экрана</button>
+</div>
+<div id="wrap">
+  <div id="stage" tabindex="0" class="ctl">
+    <div id="layers"><canvas id="cv0"></canvas><canvas id="cv1"></canvas></div>
+    <img id="cur" alt="">
+    <div id="drop">Отпустите, чтобы передать файлы в текущую папку на компьютере</div>
+    <div id="msg"><div id="msgt">Подключаемся…</div></div>
+  </div>
+  <div id="side">
+    <h3><span id="sideT">Файлы</span><span class="sp"></span><button id="sideX">✕</button></h3>
+    <div class="pane" id="pFiles">
+      <div id="fpath"><button id="fUp" title="Вверх">↑</button><input id="fPath" placeholder="диски"><button id="fGo">→</button></div>
+      <div id="flist"></div>
+      <div id="xfers"></div>
+      <div id="fbtn"><button id="fDl">⬇ Скачать</button><button id="fUl">⬆ Передать на ПК…</button><button id="fMk">Новая папка</button><button id="fRn">Переименовать</button><button id="fRm" class="dng">Удалить</button><input type="file" id="fInput" multiple class="hide"></div>
+    </div>
+    <div class="pane" id="pChat">
+      <div id="chatlog"></div>
+      <div id="chatin"><textarea id="chatText" placeholder="Сообщение пользователю (Enter — отправить)"></textarea><button id="chatSend">➤</button></div>
+    </div>
+  </div>
+</div>
+<script nonce="{{NONCE}}">
+"use strict";
+const $ = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+const pcID = (q.get("id") || "").replace(/\D/g, "").padStart(5, "0");
+const fmtID = (s) => s.slice(0, 2) + " " + s.slice(2);
+let csrf = "", ws = null, dws = null, direct = "", hello = null, info = {}, set = null, ctl = true, clipOn = true, fit = true;
+let fw = 0, fh = 0, scale = 1, closed = false;
+const cv0 = $("cv0"), cv1 = $("cv1"), ctx0 = cv0.getContext("2d"), ctx1 = cv1.getContext("2d"), stage = $("stage"), cur = $("cur");
+
+// ---------- helpers ----------
+async function api(method, path, body) {
+  const opt = { method, credentials: "same-origin", headers: {} };
+  if (method !== "GET") { opt.headers["X-CSRF"] = csrf; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body || {}); }
+  const r = await fetch("/ui/api/" + path, opt);
+  let j = {};
+  try { j = await r.json(); } catch (e) { /* empty */ }
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+function status(t, cls) { $("st").textContent = t; $("st").className = cls || ""; }
+function overlay(t) { if (t) { $("msgt").textContent = t; $("msg").classList.remove("hide"); } else $("msg").classList.add("hide"); }
+function setBarH() { document.documentElement.style.setProperty("--barh", $("bar").offsetHeight + "px"); layout(); }
+window.addEventListener("resize", setBarH);
+const enc = new TextEncoder(), dec = new TextDecoder();
+function frameMsg(type, payload) {
+  const p = payload || new Uint8Array(0), b = new Uint8Array(5 + p.length), dv = new DataView(b.buffer);
+  dv.setUint32(0, 1 + p.length, true); b[4] = type; b.set(p, 5); return b;
+}
+// input and control go by the direct path when there is one
+function send(type, payload) {
+  const s = (dws && dws.readyState === 1 && direct) ? dws : ws;
+  if (s && s.readyState === 1) s.send(frameMsg(type, payload));
+}
+const sendJSON = (type, v) => send(type, enc.encode(JSON.stringify(v)));
+const ctrl = (v) => sendJSON(0x13, v);
+
+// ---------- stream parsing: messages may be split or joined across WebSocket frames ----------
+function parser(onMsg) {
+  let buf = new Uint8Array(0);
+  return (chunk) => {
+    const c = new Uint8Array(chunk);
+    if (buf.length) { const n = new Uint8Array(buf.length + c.length); n.set(buf); n.set(c, buf.length); buf = n; } else buf = c;
+    let off = 0;
+    while (buf.length - off >= 5) {
+      const len = new DataView(buf.buffer, buf.byteOffset + off).getUint32(0, true);
+      if (buf.length - off < 4 + len) break;
+      onMsg(buf[off + 4], buf.subarray(off + 5, off + 4 + len));
+      off += 4 + len;
+    }
+    buf = off ? buf.slice(off) : buf;
+  };
+}
+
+// ---------- picture ----------
+let decoder = null, decCodec = "", queue = [], chain = Promise.resolve();
+const ack = (seq) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, seq, true); send(0x14, b); };
+function resize(w, h) {
+  if (w === fw && h === fh) return;
+  fw = w; fh = h;
+  for (const c of [cv0, cv1]) { c.width = w; c.height = h; }
+  layout();
+}
+function layout() {
+  if (!fw) return;
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  scale = fit ? Math.min(sw / fw, sh / fh) : 1;
+  const L = $("layers");
+  L.style.width = fw + "px"; L.style.height = fh + "px";
+  L.style.transform = "scale(" + scale + ")";
+  const ox = fit ? Math.max(0, (sw - fw * scale) / 2) : 0, oy = fit ? Math.max(0, (sh - fh * scale) / 2) : 0;
+  L.style.left = ox + "px"; L.style.top = oy + "px";
+  stage.classList.toggle("scroll", !fit);
+  if (!fit) { L.style.left = "0"; L.style.top = "0"; }
+  L.dataset.ox = fit ? ox : 0; L.dataset.oy = fit ? oy : 0;
+  for (const c of [cv0, cv1]) { c.style.width = fw + "px"; c.style.height = fh + "px"; }
+  drawCursor();
+}
+function h264Codec(data) { // avc1.PPCCLL from the SPS of a key frame
+  for (let i = 0; i + 4 < data.length; i++) {
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1 && (data[i + 3] & 0x1f) === 7) {
+      const h = (x) => x.toString(16).padStart(2, "0");
+      return "avc1." + h(data[i + 4]) + h(data[i + 5]) + h(data[i + 6]);
+    }
+  }
+  return "avc1.4d0028";
+}
+function clearMask(mask) {
+  if (!mask || !mask.length) { ctx1.clearRect(0, 0, fw, fh); return; }
+  const cols = Math.ceil(fw / 64);
+  for (let i = 0; i < mask.length * 8; i++) if (mask[i >> 3] & (1 << (i & 7))) ctx1.clearRect((i % cols) * 64, Math.floor(i / cols) * 64, 64, 64);
+}
+function newDecoder() {
+  if (decoder) { try { decoder.close(); } catch (e) { /* closed */ } }
+  queue = [];
+  decoder = new VideoDecoder({
+    output: (f) => {
+      const it = queue.shift();
+      ctx0.drawImage(f, 0, 0, fw, fh); f.close();
+      if (it) { clearMask(it.mask); ack(it.seq); }
+      gotFrame();
+    },
+    error: (e) => { console.warn("decoder", e); decCodec = ""; ctrl({ key: true }); },
+  });
+}
+function onVideo(p) {
+  const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
+  const codec = p[0], key = p[1] & 1, w = dv.getUint16(2, true), h = dv.getUint16(4, true), seq = dv.getUint32(6, true), ml = dv.getUint16(10, true);
+  const mask = p.slice(12, 12 + ml), data = p.subarray(12 + ml);
+  if (!("VideoDecoder" in window)) { askTiles("браузер не умеет WebCodecs"); ack(seq); return; }
+  resize(w, h);
+  const cs = codec === 2 ? "av01.0.08M.08" : h264Codec(data);
+  if (key && (cs !== decCodec || !decoder || decoder.state !== "configured")) {
+    newDecoder();
+    try { decoder.configure({ codec: cs, optimizeForLatency: true, codedWidth: w, codedHeight: h }); decCodec = cs; }
+    catch (e) { askTiles("декодер " + cs + " недоступен"); ack(seq); return; }
+  }
+  if (!decoder || decoder.state !== "configured") { ctrl({ key: true }); ack(seq); return; }
+  queue.push({ seq, mask: key ? null : mask });
+  try { decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: seq * 1000, data })); }
+  catch (e) { queue.pop(); ack(seq); decCodec = ""; ctrl({ key: true }); }
+}
+let tilesAsked = false;
+function askTiles(why) {
+  if (tilesAsked) return;
+  tilesAsked = true; status(why + " — переключаемся на плитки", "bad");
+  $("codec").value = "tiles"; applySet();
+}
+function onTiles(p) {
+  const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
+  const seq = dv.getUint32(0, true), layer = p[4], w = dv.getUint16(5, true), h = dv.getUint16(7, true), n = dv.getUint16(9, true);
+  let off = 11;
+  const items = [];
+  for (let i = 0; i < n; i++) {
+    const x = dv.getUint16(off, true), y = dv.getUint16(off + 2, true), rw = dv.getUint16(off + 4, true), rh = dv.getUint16(off + 6, true);
+    const f = p[off + 8], len = dv.getUint32(off + 9, true);
+    items.push({ x, y, rw, rh, blob: new Blob([p.slice(off + 13, off + 13 + len)], { type: f === 1 ? "image/png" : "image/jpeg" }) });
+    off += 13 + len;
+  }
+  chain = chain.then(async () => {
+    if (layer === 0) resize(w, h);
+    const ctx = layer === 1 ? ctx1 : ctx0;
+    const bms = await Promise.all(items.map((it) => createImageBitmap(it.blob).catch(() => null)));
+    bms.forEach((bm, i) => { if (bm) { if (layer === 1) ctx.clearRect(items[i].x, items[i].y, items[i].rw, items[i].rh); ctx.drawImage(bm, items[i].x, items[i].y); bm.close(); } });
+    ack(seq); if (layer === 0) gotFrame();
+  });
+}
+let frames = 0, firstFrame = false;
+function gotFrame() { frames++; if (!firstFrame) { firstFrame = true; overlay(""); stage.focus(); } }
+
+// ---------- pointer ----------
+const shapes = new Map();
+let cx = 0, cy = 0, cvis = false, cid = 0;
+function onCursor(p) {
+  const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
+  cx = dv.getInt16(0, true); cy = dv.getInt16(2, true); cvis = p[4] === 1; cid = dv.getUint32(5, true);
+  const hx = p[9], hy = p[10], len = dv.getUint32(11, true);
+  if (len > 0) shapes.set(cid, { url: URL.createObjectURL(new Blob([p.slice(15, 15 + len)], { type: "image/png" })), hx, hy });
+  drawCursor();
+}
+function drawCursor() {
+  const s = shapes.get(cid);
+  if (!cvis || !s || !fw) { cur.style.display = "none"; return; }
+  if (cur.dataset.id !== String(cid)) { cur.src = s.url; cur.dataset.id = String(cid); }
+  const L = $("layers"), ox = +L.dataset.ox || 0, oy = +L.dataset.oy || 0, k = (info.scale || 1);
+  cur.style.display = "block";
+  cur.style.transform = "translate(" + (ox + cx * scale - s.hx * scale * k - stage.scrollLeft * 0) + "px," + (oy + cy * scale - s.hy * scale * k) + "px) scale(" + (scale * k) + ")";
+}
+
+// ---------- messages from the PC ----------
+function onMsg(type, p) {
+  switch (type) {
+    case 0x01: hello = JSON.parse(dec.decode(p)); onHello(); break;
+    case 0x02: onVideo(p); break;
+    case 0x03: onTiles(p); break;
+    case 0x04: onCursor(p); break;
+    case 0x05: onClip(dec.decode(p)); break;
+    case 0x06: onInfo(JSON.parse(dec.decode(p))); break;
+    case 0x07: onFS(JSON.parse(dec.decode(p))); break;
+    case 0x08: onFSData(p); break;
+  }
+}
+const codecNames = { auto: "авто", av1: "AV1 (видеокарта)", h264: "H.264 (видеокарта)", "h264-sw": "H.264 (процессор)", tiles: "плитки PNG/JPEG" };
+function onHello() {
+  const c = $("codec");
+  c.innerHTML = "";
+  for (const k of ["auto", ...hello.codecs]) c.append(new Option(codecNames[k] || k, k));
+  set = hello.settings; c.value = set.codec;
+  fillDisplays(hello.displays);
+  status("на связи через сервер", "ok");
+  if (!("VideoDecoder" in window)) askTiles("браузер не умеет WebCodecs");
+  tryDirect();
+  setBarH();
+}
+function fillDisplays(ds) {
+  const d = $("disp"), keep = d.value;
+  d.innerHTML = "";
+  (ds || []).forEach((x) => d.append(new Option("Монитор " + (x.i + 1) + (x.primary ? " (основной)" : "") + " · " + x.w + "×" + x.h, x.i)));
+  if (ds && ds.length < 2) d.classList.add("hide"); else d.classList.remove("hide");
+  d.value = keep || (set ? set.display : 0);
+}
+let lastStats = {}, rtt = 0;
+function onInfo(m) {
+  if (m.error) { status(m.error, "bad"); if (!firstFrame) overlay(m.error); }
+  if (m.status) { status(m.status, m.status.includes("недоступ") || m.status.includes("сбоит") ? "bad" : ""); if (!firstFrame && !hello) overlay(m.status); }
+  if (m.codec) {
+    info = m; resize(m.w, m.h);
+    if (m.settings) { set = m.settings; for (const k of ["quality", "fps", "scale"]) $(k).value = String(set[k]); $("disp").value = String(m.display); }
+    if (m.displays) fillDisplays(m.displays);
+    $("codec").title = "Сейчас: " + (m.encoder || m.codec) + ", захват " + m.capture + (m.desktop && m.desktop !== "Default" ? ", рабочий стол " + m.desktop : "");
+    decCodec = ""; ctx1.clearRect(0, 0, fw, fh);
+  }
+  if ("direct" in m) { direct = m.direct; status(direct ? "прямое соединение " + direct : "на связи через сервер", "ok"); if (!direct && dws) { try { dws.close(); } catch (e) { /* */ } dws = null; } }
+  if (m.direct_error) console.info("direct:", m.direct_error);
+  if (m.stats) lastStats = m.stats;
+  if (m.pong) rtt = Date.now() - m.pong;
+}
+setInterval(() => {
+  if (!ws || ws.readyState !== 1) return;
+  ctrl({ ping: Date.now() });
+  const s = lastStats;
+  $("stats").textContent = (frames / 2).toFixed(0) + " к/с · " + (s.kbps || 0) + " кбит/с" + (rtt ? " · " + rtt + " мс" : "") + (s.rate && s.rate < 0.95 ? " · канал ×" + s.rate.toFixed(2) : "");
+  frames = 0;
+}, 2000);
+
+// ---------- connection ----------
+function connect() {
+  overlay("Подключаемся к " + fmtID(pcID) + "… Пользователя могут спросить разрешение.");
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ui/api/view?id=" + pcID);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = ((pf) => (e) => pf(e.data))(parser(onMsg));
+  ws.onclose = () => {
+    if (closed) return;
+    status("соединение закрыто", "bad");
+    if (!firstFrame) { if ($("msg").classList.contains("hide") || $("msgt").textContent.startsWith("Подключаемся")) overlay("Соединение закрыто."); }
+    else overlay("Соединение с компьютером прервалось. Обновите страницу, чтобы подключиться снова.");
+    releaseKeys();
+  };
+}
+function applySet() {
+  if (!set) return;
+  set.codec = $("codec").value; set.quality = +$("quality").value; set.fps = +$("fps").value; set.scale = +$("scale").value; set.display = +$("disp").value;
+  set.clip = clipOn; set.view_only = !ctl;
+  ctrl({ set });
+}
+for (const id of ["codec", "quality", "fps", "scale", "disp"]) $(id).addEventListener("change", () => { applySet(); stage.focus(); });
+
+// direct path through the operator app (window.opDirect is provided by mcp016op)
+async function tryDirect() {
+  if (typeof window.opDirect !== "function") return;
+  try {
+    const o = JSON.parse(await window.opDirect(pcID));
+    if (!o || !o.url) return;
+    dws = new WebSocket(o.url);
+    dws.binaryType = "arraybuffer";
+    dws.onmessage = ((pf) => (e) => pf(e.data))(parser(onMsg));
+    dws.onopen = () => ctrl({ direct: { cands: o.cands, tok: o.tok, fp: o.fp } });
+    dws.onclose = () => { dws = null; if (direct) { direct = ""; status("на связи через сервер", "ok"); } };
+  } catch (e) { console.info("direct", e); }
+}
+
+// ---------- mouse and keyboard ----------
+function toFrame(e) {
+  const r = $("layers").getBoundingClientRect();
+  return [Math.max(0, Math.min(fw - 1, Math.round((e.clientX - r.left) / scale))), Math.max(0, Math.min(fh - 1, Math.round((e.clientY - r.top) / scale)))];
+}
+function mouse(kind, btn, x, y, delta) {
+  if (!ctl) return;
+  const b = new Uint8Array(8), dv = new DataView(b.buffer);
+  b[0] = kind; b[1] = btn; dv.setUint16(2, x, true); dv.setUint16(4, y, true); dv.setInt16(6, delta || 0, true);
+  send(0x10, b);
+}
+const btnMap = [0, 1, 2, 3, 4];
+let lastMove = 0, pendMove = null;
+stage.addEventListener("pointermove", (e) => {
+  if (!fw) return;
+  const [x, y] = toFrame(e);
+  const now = performance.now();
+  if (now - lastMove < 12) { pendMove = [x, y]; return; }
+  lastMove = now; pendMove = null; mouse(1, 0, x, y);
+});
+setInterval(() => { if (pendMove) { mouse(1, 0, pendMove[0], pendMove[1]); pendMove = null; } }, 16);
+stage.addEventListener("pointerdown", (e) => { stage.focus(); if (!fw) return; e.preventDefault(); stage.setPointerCapture(e.pointerId); syncClipToPC(); const [x, y] = toFrame(e); mouse(2, btnMap[e.button] ?? 0, x, y); });
+stage.addEventListener("pointerup", (e) => { if (!fw) return; e.preventDefault(); const [x, y] = toFrame(e); mouse(3, btnMap[e.button] ?? 0, x, y); });
+stage.addEventListener("contextmenu", (e) => e.preventDefault());
+stage.addEventListener("wheel", (e) => {
+  if (!fw || !fit && !ctl) return;
+  e.preventDefault();
+  const [x, y] = toFrame(e), k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1;
+  if (e.deltaY) mouse(4, 0, x, y, Math.max(-1200, Math.min(1200, Math.round(-e.deltaY * k * 1.2))));
+  if (e.deltaX) mouse(5, 0, x, y, Math.max(-1200, Math.min(1200, Math.round(e.deltaX * k * 1.2))));
+}, { passive: false });
+
+// event.code -> [scan code, extended]: the PC's own layout decides the character, as with a real keyboard
+const SC = {
+  Escape: [1], Digit1: [2], Digit2: [3], Digit3: [4], Digit4: [5], Digit5: [6], Digit6: [7], Digit7: [8], Digit8: [9], Digit9: [10], Digit0: [11],
+  Minus: [12], Equal: [13], Backspace: [14], Tab: [15], KeyQ: [16], KeyW: [17], KeyE: [18], KeyR: [19], KeyT: [20], KeyY: [21], KeyU: [22], KeyI: [23],
+  KeyO: [24], KeyP: [25], BracketLeft: [26], BracketRight: [27], Enter: [28], ControlLeft: [29], KeyA: [30], KeyS: [31], KeyD: [32], KeyF: [33],
+  KeyG: [34], KeyH: [35], KeyJ: [36], KeyK: [37], KeyL: [38], Semicolon: [39], Quote: [40], Backquote: [41], ShiftLeft: [42], Backslash: [43],
+  KeyZ: [44], KeyX: [45], KeyC: [46], KeyV: [47], KeyB: [48], KeyN: [49], KeyM: [50], Comma: [51], Period: [52], Slash: [53], ShiftRight: [54],
+  NumpadMultiply: [55], AltLeft: [56], Space: [57], CapsLock: [58], F1: [59], F2: [60], F3: [61], F4: [62], F5: [63], F6: [64], F7: [65], F8: [66],
+  F9: [67], F10: [68], NumLock: [69, 1], ScrollLock: [70], Numpad7: [71], Numpad8: [72], Numpad9: [73], NumpadSubtract: [74], Numpad4: [75],
+  Numpad5: [76], Numpad6: [77], NumpadAdd: [78], Numpad1: [79], Numpad2: [80], Numpad3: [81], Numpad0: [82], NumpadDecimal: [83], IntlBackslash: [86],
+  F11: [87], F12: [88], IntlRo: [115], IntlYen: [125], NumpadEnter: [28, 1], ControlRight: [29, 1], NumpadDivide: [53, 1], PrintScreen: [55, 1],
+  AltRight: [56, 1], Pause: [69], Home: [71, 1], ArrowUp: [72, 1], PageUp: [73, 1], ArrowLeft: [75, 1], ArrowRight: [77, 1], End: [79, 1],
+  ArrowDown: [80, 1], PageDown: [81, 1], Insert: [82, 1], Delete: [83, 1], MetaLeft: [91, 1], MetaRight: [92, 1], ContextMenu: [93, 1],
+  AudioVolumeMute: [32, 1], AudioVolumeDown: [46, 1], AudioVolumeUp: [48, 1], MediaPlayPause: [34, 1], F13: [100], F14: [101], F15: [102],
+};
+const held = new Set();
+function key(code, down) {
+  const s = SC[code];
+  if (!s || !ctl) return false;
+  if (down) held.add(code); else held.delete(code);
+  const b = new Uint8Array(4), dv = new DataView(b.buffer);
+  b[0] = down ? 1 : 0; dv.setUint16(1, s[0], true); b[3] = s[1] ? 1 : 0;
+  send(0x11, b);
+  return true;
+}
+function releaseKeys() { for (const c of [...held]) key(c, false); }
+window.opKey = (code, down) => { if (document.activeElement === stage) key(code, !!down); }; // keys the operator app intercepts (Win, Alt+Tab)
+stage.addEventListener("keydown", (e) => {
+  if (e.code === "KeyV" && (e.ctrlKey || e.metaKey)) syncClipToPC();
+  if (key(e.code, true)) e.preventDefault();
+});
+stage.addEventListener("keyup", (e) => { if (key(e.code, false)) e.preventDefault(); });
+stage.addEventListener("blur", releaseKeys);
+stage.addEventListener("focus", () => { if (window.opCapture) window.opCapture(true); syncClipToPC(); });
+stage.addEventListener("blur", () => { if (window.opCapture) window.opCapture(false); });
+function combo(s) {
+  if (s === "cad") { ctrl({ sas: true }); return; }
+  const ks = s.split("+");
+  ks.forEach((k) => key(k, true));
+  setTimeout(() => ks.slice().reverse().forEach((k) => key(k, false)), 60);
+}
+
+// ---------- clipboard ----------
+let clipLocal = "", clipRemote = "";
+async function syncClipToPC() {
+  if (!clipOn || !ctl || !navigator.clipboard || !navigator.clipboard.readText) return;
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t && t !== clipLocal && t !== clipRemote) { clipLocal = t; send(0x12, enc.encode(t)); }
+  } catch (e) { /* no permission: the operator can paste with "Напечатать текст" */ }
+}
+async function onClip(t) {
+  clipRemote = t;
+  if (!clipOn) return;
+  try { await navigator.clipboard.writeText(t); clipLocal = t; status("скопировано с компьютера: " + (t.length > 30 ? t.slice(0, 30) + "…" : t), "ok"); }
+  catch (e) { status("текст с компьютера в буфере не поместился (нет разрешения браузера)", "bad"); }
+}
+window.addEventListener("focus", syncClipToPC);
+
+// ---------- toolbar ----------
+$("bCtl").onclick = () => { ctl = !ctl; $("bCtl").classList.toggle("on", ctl); $("bCtl").textContent = ctl ? "🖱 Управление" : "👁 Только просмотр"; stage.className = ctl ? "ctl" : "vo"; if (!ctl) releaseKeys(); applySet(); };
+$("bClip").onclick = () => { clipOn = !clipOn; $("bClip").classList.toggle("on", clipOn); applySet(); };
+$("bFit").onclick = () => { fit = !fit; $("bFit").classList.toggle("on", !fit); layout(); };
+$("bFull").onclick = async () => {
+  if (document.fullscreenElement) { document.exitFullscreen(); return; }
+  await document.documentElement.requestFullscreen().catch(() => {});
+  if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {}); // Win, Esc and others go to the PC in full screen
+  stage.focus();
+};
+document.addEventListener("fullscreenchange", () => setTimeout(setBarH, 50));
+$("bClose").onclick = () => { closed = true; releaseKeys(); if (ws) ws.close(); if (dws) dws.close(); overlay("Отключено."); status("отключено"); if (window.opener || window.opClose) { window.close(); if (window.opClose) window.opClose(); } };
+const keysMenu = $("keys");
+$("bKeys").onclick = (e) => { const r = e.target.getBoundingClientRect(); keysMenu.style.left = r.left + "px"; keysMenu.style.top = r.bottom + 4 + "px"; keysMenu.classList.toggle("open"); };
+keysMenu.onclick = (e) => {
+  const k = e.target.dataset.k;
+  if (!k) return;
+  keysMenu.classList.remove("open");
+  if (k === "type") {
+    const t = prompt("Текст будет напечатан на компьютере (любая раскладка):");
+    if (t && ctl) send(0x17, enc.encode(t));
+  } else if (k === "shot") {
+    const c = document.createElement("canvas"); c.width = fw; c.height = fh;
+    const x = c.getContext("2d"); x.drawImage(cv0, 0, 0); x.drawImage(cv1, 0, 0);
+    c.toBlob((b) => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "pc-" + pcID + "-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".png"; a.click(); });
+  } else combo(k);
+  stage.focus();
+};
+document.addEventListener("click", (e) => { if (!keysMenu.contains(e.target) && e.target !== $("bKeys")) keysMenu.classList.remove("open"); });
+
+// ---------- side panel ----------
+function side(which) {
+  const s = $("side");
+  if (s.classList.contains("open") && s.dataset.p === which) { s.classList.remove("open"); setTimeout(layout, 0); return; }
+  s.classList.add("open"); s.dataset.p = which;
+  $("pFiles").classList.toggle("on", which === "files"); $("pChat").classList.toggle("on", which === "chat");
+  $("sideT").textContent = which === "files" ? "Файлы компьютера" : "Чат с пользователем";
+  if (which === "files" && !fsLoaded) fsList(fsHome || "");
+  if (which === "chat") { chatLoad(); $("chatText").focus(); }
+  setTimeout(layout, 0);
+}
+$("bFiles").onclick = () => side("files");
+$("bChat").onclick = () => side("chat");
+$("sideX").onclick = () => { $("side").classList.remove("open"); setTimeout(layout, 0); };
+
+// ---------- files ----------
+let fsId = 1, fsPath = "", fsHome = "", fsLoaded = false, fsSel = null;
+const fsWait = new Map(), downloads = new Map(), uploads = new Map();
+function fsReq(r) { r.id = fsId++; sendJSON(0x15, r); return new Promise((ok, bad) => fsWait.set(r.id, { ok, bad, op: r.op })); }
+function onFS(m) {
+  if (m.op === "get" && downloads.has(m.id)) { const d = downloads.get(m.id); if (m.error) { d.el.textContent = "⬇ " + d.name + ": " + m.error; downloads.delete(m.id); return; } if (m.size !== undefined) d.size = m.size; if (m.done) finishDl(m.id); return; }
+  if (m.op === "put" && uploads.has(m.id)) { const u = uploads.get(m.id); if (m.error) { u.fail(m.error); return; } if (m.ready) u.go(); if (m.done) u.done(); return; }
+  const w = fsWait.get(m.id);
+  if (!w) return;
+  fsWait.delete(m.id);
+  if (m.error) w.bad(new Error(m.error)); else w.ok(m);
+}
+async function fsList(p) {
+  try {
+    const r = await fsReq({ op: "list", path: p });
+    fsLoaded = true; fsPath = r.path; if (r.home) fsHome = r.home;
+    $("fPath").value = fsPath; fsSel = null;
+    const L = $("flist"); L.innerHTML = "";
+    for (const e of r.entries || []) {
+      const d = document.createElement("div"); d.className = "e";
+      d.innerHTML = "<span></span><span class='n'></span><span class='s'></span>";
+      d.children[0].textContent = e.dir ? "📁" : "📄"; d.children[1].textContent = e.name;
+      d.children[2].textContent = e.dir ? "" : fmtB(e.size) + " · " + (e.mod ? new Date(e.mod).toLocaleString("ru-RU") : "");
+      d.onclick = () => { for (const x of L.children) x.classList.remove("sel"); d.classList.add("sel"); fsSel = e; };
+      d.ondblclick = () => { if (e.dir) fsList(join(fsPath, e.name)); else download(e); };
+      L.append(d);
+    }
+    if (!r.entries || !r.entries.length) L.innerHTML = "<div class='e'><span class='s'>пусто</span></div>";
+  } catch (e) { status("файлы: " + e.message, "bad"); }
+}
+const join = (a, b) => !a ? b : (a.endsWith("\\") ? a + b : a + "\\" + b);
+const fmtB = (n) => n < 1024 ? n + " Б" : n < 1048576 ? (n / 1024).toFixed(1) + " КБ" : n < 1073741824 ? (n / 1048576).toFixed(1) + " МБ" : (n / 1073741824).toFixed(2) + " ГБ";
+$("fGo").onclick = () => fsList($("fPath").value.trim());
+$("fPath").addEventListener("keydown", (e) => { if (e.key === "Enter") fsList($("fPath").value.trim()); });
+$("fUp").onclick = () => { if (!fsPath) return; const t = fsPath.replace(/\\+$/, ""); const i = t.lastIndexOf("\\"); fsList(i < 0 || t.length <= 2 ? "" : (i === 2 ? t.slice(0, 3) : t.slice(0, i))); };
+function xferEl(text) { const d = document.createElement("div"); d.innerHTML = "<div></div><div class='pb'><i></i></div>"; d.firstChild.textContent = text; $("xfers").append(d); return d; }
+function download(e) {
+  const id = fsId++, el = xferEl("⬇ " + e.name);
+  downloads.set(id, { name: e.name, size: e.size, parts: [], got: 0, el });
+  sendJSON(0x15, { id, op: "get", path: join(fsPath, e.name) });
+}
+function onFSData(p) {
+  const id = new DataView(p.buffer, p.byteOffset).getUint32(0, true), d = downloads.get(id);
+  if (!d) return;
+  d.parts.push(p.slice(4)); d.got += p.length - 4;
+  d.el.lastChild.firstChild.style.width = (d.size ? 100 * d.got / d.size : 0) + "%";
+  d.el.firstChild.textContent = "⬇ " + d.name + " · " + fmtB(d.got) + (d.size ? " из " + fmtB(d.size) : "");
+}
+function finishDl(id) {
+  const d = downloads.get(id); downloads.delete(id);
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(d.parts)); a.download = d.name; a.click();
+  d.el.firstChild.textContent = "⬇ " + d.name + " — готово"; setTimeout(() => d.el.remove(), 8000);
+}
+$("fDl").onclick = () => { if (fsSel && !fsSel.dir) download(fsSel); };
+$("fUl").onclick = () => $("fInput").click();
+$("fInput").onchange = () => { for (const f of $("fInput").files) upload(f); $("fInput").value = ""; };
+function upload(f, over) {
+  if (!fsPath) { status("сначала откройте папку на компьютере", "bad"); side("files"); return; }
+  const id = fsId++, el = xferEl("⬆ " + f.name), path = join(fsPath, f.name);
+  const u = {
+    go: async () => {
+      let off = 0;
+      const sock = () => (dws && dws.readyState === 1 && direct) ? dws : ws;
+      while (off < f.size) {
+        const s = sock(); if (!s || s.readyState !== 1) { u.fail("соединение закрыто"); return; }
+        if (s.bufferedAmount > 4 << 20) { await new Promise((r) => setTimeout(r, 30)); continue; }
+        const chunk = new Uint8Array(await f.slice(off, off + 256 * 1024).arrayBuffer());
+        const b = new Uint8Array(4 + chunk.length); new DataView(b.buffer).setUint32(0, id, true); b.set(chunk, 4);
+        s.send(frameMsg(0x16, b)); off += chunk.length;
+        el.lastChild.firstChild.style.width = (100 * off / f.size) + "%"; el.firstChild.textContent = "⬆ " + f.name + " · " + fmtB(off) + " из " + fmtB(f.size);
+      }
+    },
+    done: () => { uploads.delete(id); el.firstChild.textContent = "⬆ " + f.name + " — передан"; setTimeout(() => el.remove(), 8000); fsList(fsPath); },
+    fail: (m) => {
+      uploads.delete(id);
+      if (!over && m.startsWith("файл уже есть") && confirm("На компьютере уже есть " + path + ". Заменить?")) { el.remove(); upload(f, true); return; }
+      el.firstChild.textContent = "⬆ " + f.name + ": " + m;
+    },
+  };
+  uploads.set(id, u);
+  sendJSON(0x15, { id, op: "put", path, size: f.size, overwrite: !!over });
+}
+$("fMk").onclick = async () => { const n = prompt("Имя новой папки:"); if (!n || !fsPath) return; try { await fsReq({ op: "mkdir", path: join(fsPath, n) }); fsList(fsPath); } catch (e) { status(e.message, "bad"); } };
+$("fRn").onclick = async () => { if (!fsSel) return; const n = prompt("Новое имя:", fsSel.name); if (!n || n === fsSel.name) return; try { await fsReq({ op: "rename", path: join(fsPath, fsSel.name), to: join(fsPath, n) }); fsList(fsPath); } catch (e) { status(e.message, "bad"); } };
+$("fRm").onclick = async () => { if (!fsSel || !confirm("Удалить " + join(fsPath, fsSel.name) + (fsSel.dir ? " со всем содержимым" : "") + "? Восстановить будет нельзя.")) return; try { await fsReq({ op: "delete", path: join(fsPath, fsSel.name) }); fsList(fsPath); } catch (e) { status(e.message, "bad"); } };
+// drag files from the desktop onto the picture or the panel
+let dragN = 0;
+document.addEventListener("dragenter", (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { dragN++; $("drop").style.display = "flex"; } });
+document.addEventListener("dragleave", () => { if (--dragN <= 0) { dragN = 0; $("drop").style.display = "none"; } });
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => {
+  e.preventDefault(); dragN = 0; $("drop").style.display = "none";
+  if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+  if (!fsPath) { side("files"); status("откройте папку на компьютере и перетащите файлы ещё раз", "bad"); return; }
+  for (const f of e.dataTransfer.files) upload(f);
+});
+
+// ---------- chat ----------
+let chatSeq = 0, chatSeen = 0, chatUser = 0;
+async function chatLoad() {
+  try {
+    const r = await api("GET", "chat?id=" + pcID + "&after=" + chatSeq);
+    const L = $("chatlog");
+    for (const m of r.msgs || []) {
+      chatSeq = Math.max(chatSeq, m.seq);
+      if (m.from === "user") chatUser = Math.max(chatUser, m.seq);
+      const d = document.createElement("div"); d.className = "m " + m.from + (m.call ? " call" : "");
+      d.textContent = (m.call ? "🔔 " : "") + m.text;
+      const t = document.createElement("div"); t.className = "t";
+      t.textContent = (m.from === "op" ? "вы" + (m.sent ? "" : " · ждёт доставки") : "пользователь") + " · " + new Date(m.at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      d.append(t); L.append(d);
+      if (m.from === "user" && m.seq > (r.read || 0) && m.seq > chatSeen) notify(m);
+    }
+    L.scrollTop = L.scrollHeight;
+    const open = $("side").classList.contains("open") && $("side").dataset.p === "chat";
+    const unread = chatUser > (r.read || 0) && !open;
+    if (open && chatUser > (r.read || 0)) api("POST", "chat", { op: "read", id: +pcID, seq: chatSeq }).catch(() => {});
+    $("unread").classList.toggle("hide", !unread); $("unread").textContent = unread ? "!" : "";
+    chatSeen = Math.max(chatSeen, chatSeq);
+  } catch (e) { /* offline gateway: next time */ }
+}
+function notify(m) {
+  if (document.hasFocus() && $("side").dataset.p === "chat" && $("side").classList.contains("open")) return;
+  if (window.opNotify) window.opNotify("Сообщение с " + fmtID(pcID), (m.call ? "Зовёт оператора. " : "") + m.text);
+  else document.title = "✉ " + document.title.replace(/^✉ /, "");
+}
+async function chatSend() {
+  const t = $("chatText").value.trim();
+  if (!t) return;
+  try { await api("POST", "chat", { op: "send", id: +pcID, text: t }); $("chatText").value = ""; chatLoad(); } catch (e) { status("чат: " + e.message, "bad"); }
+}
+$("chatSend").onclick = chatSend;
+$("chatText").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSend(); } });
+setInterval(chatLoad, 3000);
+window.addEventListener("focus", () => { document.title = document.title.replace(/^✉ /, ""); });
+
+// ---------- start ----------
+(async () => {
+  setBarH();
+  if (!/^\d{5}$/.test(pcID)) { overlay("Не указан компьютер (?id=12345)."); return; }
+  $("title").textContent = fmtID(pcID);
+  document.title = "Экран " + fmtID(pcID);
+  try {
+    const s = await api("GET", "session");
+    if (!s.authed) { overlay("Сначала войдите в панель шлюза (/ui/), затем откройте экран снова."); return; }
+    csrf = s.csrf;
+    const r = await api("GET", "pcs");
+    const p = (r.pcs || []).find((x) => x.id === +pcID);
+    if (p) { const n = p.name || p.host || ""; $("title").textContent = fmtID(pcID) + (n ? " · " + n : ""); document.title = (n || fmtID(pcID)) + " — экран"; }
+  } catch (e) { overlay("Шлюз не отвечает: " + e.message); return; }
+  connect();
+  chatLoad();
+})();
+</script>
+</body>
+</html>

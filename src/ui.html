@@ -32,6 +32,10 @@ ul.list li{padding:.3rem .5rem;border-radius:6px;cursor:pointer;display:flex;gap
 ul.list li:hover{background:var(--ac2)}
 ul.list li.sel{background:var(--ac2);outline:1px solid var(--ac)}
 tr.sel td{background:var(--ac2)}
+.star{cursor:pointer;color:#d29922;font-size:1.1em}.star.off{color:var(--mut);opacity:.5}
+.badge{background:#f85149;color:#fff;border-radius:9px;padding:0 .4rem;font-size:.75em;margin-left:.3rem}
+.chat{max-height:16rem;overflow:auto;border:1px solid var(--bd,#30363d);border-radius:6px;padding:.4rem;margin:.3rem 0}
+.chat .m{margin:.2rem 0;white-space:pre-wrap;word-break:break-word}.chat .m.op{color:var(--ac)}.chat .m.call{font-weight:600}
 td.nw{white-space:nowrap}
 td.barc{width:50%}
 a{color:var(--ac)}
@@ -152,7 +156,7 @@ function start() {
   const view = el("main");
   const drawNav = () => {
     clear(nav);
-    for (const [id, name] of tabs) nav.append(el("button", { class: tab === id ? "on" : "", onclick: () => { if (!leave()) return; tab = id; draw(); }, text: id === "logins" && loginsWaiting ? name + " (" + loginsWaiting + ")" : name }));
+    for (const [id, name] of tabs) nav.append(el("button", { class: tab === id ? "on" : "", onclick: () => { if (!leave()) return; tab = id; draw(); }, text: id === "logins" && loginsWaiting ? name + " (" + loginsWaiting + ")" : id === "pcs" && chatUnread ? name + " ✉" + chatUnread : name }));
   };
   const draw = () => {
     if (loginTick) { clearInterval(loginTick); loginTick = null; }
@@ -163,6 +167,7 @@ function start() {
   if (location.hash === "#logins") tab = "logins";
   api("GET", "logins").then((j) => { const n = (j.logins || []).filter((l) => l.state === "pending").length; if (n !== loginsWaiting) { loginsWaiting = n; drawNav(); } }).catch(() => {});
   window.go = (t) => { tab = t; draw(); };
+  pollChats(drawNav);
   $app.append(el("header", {}, el("h1", { text: "MCP gateway" }), nav, el("span", { class: "sp" }),
     el("button", { onclick: () => { if (!leave()) return; tab = "password"; draw(); }, text: "Сменить пароль" }),
     el("button", { onclick: async () => { try { await api("POST", "logout"); } catch (e) { /* ignore */ } showLogin("Signed out"); }, text: "Выйти" })), view);
@@ -403,16 +408,25 @@ async function viewPCs(host) {
   const note = el("div"), box = el("div"), filter = el("input", { placeholder: "поиск: ID, название, имя, пользователь, IP", size: 32 });
   let pcs = [], projects = [], sel = null, timer = null;
   const pf = el("select", { onchange: () => draw() });
+  const favOnly = el("input", { type: "checkbox", onchange: () => { localStorage.setItem("pcFav", favOnly.checked ? "1" : ""); draw(); } });
+  favOnly.checked = localStorage.getItem("pcFav") === "1";
+  const links = el("span");
   host.append(note, el("div", { class: "card" }, el("div", { class: "row" }, el("b", { text: "Компьютеры удалённой помощи" }), filter, pf,
-    el("button", { onclick: () => load(), text: "Обновить" }), el("span", { class: "sp" }),
-    el("a", { href: "/dl/mcp016desk.exe", text: "скачать программу" }), " · ", el("a", { href: "/dl/help.exe", text: "скрытая версия" }))), box);
+    el("label", {}, favOnly, " ★ избранные"),
+    el("button", { onclick: () => load(), text: "Обновить" }), el("span", { class: "sp" }), links)), box);
   filter.addEventListener("input", () => draw());
+  const drawLinks = (r) => clear(links).append(
+    el("a", { href: "/dl/mcp016desk.exe", text: "программа" }), " · ", el("a", { href: "/dl/help.exe", text: "скрытая" }),
+    ...(r.view ? [" · ", el("a", { href: "/dl/mcp016desk-full.exe", text: "с экраном", title: "Модуль управления экраном уже внутри: не нужно докачивать" }),
+      " · ", el("a", { href: "/dl/help-full.exe", text: "скрытая с экраном" })] : []),
+    ...(r.opapp ? [" · ", el("a", { href: "/ui/api/opapp", text: "приложение оператора" })] : []));
   async function load() {
     if (!host.isConnected) { clearInterval(timer); return; }
     try {
       const r = await api("GET", "pcs");
       if (!r.enabled) { clear(box).append(el("div", { class: "card mut", text: "Удалённая помощь на шлюзе не настроена (нет блока desk в config.json)." })); return; }
       pcs = r.pcs; projects = r.projects || [];
+      drawLinks(r);
       const keep = pf.value;
       clear(pf).append(el("option", { value: "", text: "все проекты" }), ...projects.map((p) => el("option", { value: p, text: p })), el("option", { value: "-", text: "без проекта" }));
       pf.value = [...pf.options].some((o) => o.value === keep) ? keep : "";
@@ -421,14 +435,19 @@ async function viewPCs(host) {
   }
   function draw() {
     const q = filter.value.trim().toLowerCase();
-    const list = pcs.filter((p) => (!pf.value || (pf.value === "-" ? !p.project : p.project === pf.value)) && (!q || [String(p.id).padStart(5, "0"), p.name, p.project, p.host, p.user, p.ip, p.note, ...((p.hw || {}).ips || [])].join(" ").toLowerCase().includes(q)));
+    const list = pcs.filter((p) => (!favOnly.checked || p.fav) && (!pf.value ||(pf.value === "-" ? !p.project : p.project === pf.value)) && (!q || [String(p.id).padStart(5, "0"), p.name, p.project, p.host, p.user, p.ip, p.note, ...((p.hw || {}).ips || [])].join(" ").toLowerCase().includes(q)));
     const on = pcs.filter((p) => p.online).length;
-    const t = el("table", {}, el("tr", {}, ...["", "ID", "Компьютер", "Проект", "Связь", "IP", "Система", "Железо", "Режим"].map((h) => el("th", { text: h }))));
+    const t = el("table", {}, el("tr", {}, ...["", "", "ID", "Компьютер", "Проект", "Связь", "IP", "Система", "Железо", "Режим"].map((h) => el("th", { text: h }))));
     for (const p of list) {
       const hw = p.hw || {};
       const tr = el("tr", { class: sel === p.id ? "sel" : "", onclick: () => { sel = sel === p.id ? null : p.id; draw(); } },
+        el("td", { class: "star" + (p.fav ? "" : " off"), title: p.fav ? "Убрать из избранного" : "В избранное", text: p.fav ? "★" : "☆", onclick: async (e) => {
+          e.stopPropagation();
+          try { await api("POST", "pcs", { op: "fav", id: p.id, on: !p.fav }); p.fav = !p.fav; draw(); } catch (er) { flash(note, er.message, true); }
+        } }),
         el("td", { class: p.online ? "ok" : "mut", text: p.online ? "●" : "○" }),
-        el("td", { class: "nw" }, el("b", { text: fmtID(p.id) })),
+        el("td", { class: "nw" }, el("b", { text: fmtID(p.id) }), p.unread ? el("span", { class: "badge", title: "Непрочитанные сообщения в чате", text: "✉" + p.unread }) : null,
+          p.online && p.view_ok ? el("div", {}, el("button", { title: "Открыть экран компьютера", onclick: (e) => { e.stopPropagation(); openScreen(p.id); }, text: p.viewing ? "🖥 Экран (открыт)" : "🖥 Экран" })) : null),
         el("td", {}, p.name ? el("b", { text: p.name }) : el("div", { text: p.host || "?" }), el("div", { class: "mut", text: [p.name ? p.host : "", p.user, p.note].filter(Boolean).join(" · ") })),
         el("td", { class: p.project ? "" : "mut", text: p.project || "—" }),
         el("td", {}, p.online ? el("div", { class: "ok", text: p.sessions ? "оператор работает" : p.paused ? "на паузе" : "в сети" }) : el("div", { text: "был " + ago(p.last_seen) }),
@@ -440,7 +459,7 @@ async function viewPCs(host) {
         el("td", {}, el("div", { text: p.mode === "service" ? "служба" : "окно" }), el("div", { class: p.elevated ? "" : "mut", text: p.elevated ? "админ" : "пользователь" })));
       tr.style.cursor = "pointer";
       t.append(tr);
-      if (sel === p.id) t.append(el("tr", {}, el("td", { colspan: 9 }, details(p))));
+      if (sel === p.id) t.append(el("tr", {}, el("td", { colspan: 10 }, details(p))));
     }
     clear(box).append(el("div", { class: "card" },
       el("div", { class: "mut", text: "Всего " + pcs.length + ", в сети " + on + ((q || pf.value) ? ", показано " + list.length : "") + ". Нажмите на строку, чтобы увидеть подробности." }),
@@ -491,7 +510,42 @@ async function viewPCs(host) {
       } catch (e) { flash(note, e.message, true); }
     };
     for (const i of [nm, ni]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") saveLabels(); });
-    return el("div", {}, t,
+    // screen: open it, and whether to ask the user first when the service runs (the window version always asks)
+    const ask = el("input", { type: "checkbox", onchange: async () => {
+      try { await api("POST", "pcs", { op: "ask_view", id: p.id, on: ask.checked }); p.ask_view = ask.checked; flash(note, "Сохранено"); } catch (e) { flash(note, e.message, true); ask.checked = !ask.checked; }
+    } });
+    ask.checked = !!p.ask_view;
+    const screen = el("div", { class: "row" },
+      p.view_ok ? el("button", { class: "pri", disabled: !p.online, onclick: () => openScreen(p.id), text: "🖥 Открыть экран" })
+        : el("span", { class: "mut", text: "Экран: нужен агент 0.3.0 и новее (обновите программу на компьютере: rd update)." }),
+      el("label", { title: "Программа в режиме окна спрашивает всегда; в режиме службы — только с этой галочкой" }, ask, " спрашивать пользователя перед подключением к экрану"));
+    // chat with the user at this PC
+    const log = el("div", { class: "chat" }), inp = el("input", { placeholder: "сообщение пользователю — увидит в окне программы", size: 50, maxlength: 2000 });
+    let seq = 0;
+    const loadChat = async () => {
+      try {
+        const r = await api("GET", "chat?id=" + p.id + "&after=" + seq);
+        let user = 0;
+        for (const m of r.msgs || []) {
+          seq = Math.max(seq, m.seq);
+          if (m.from === "user") user = Math.max(user, m.seq);
+          log.append(el("div", { class: "m " + m.from + (m.call ? " call" : "") },
+            el("span", { class: "mut", text: new Date(m.at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) + " " + (m.from === "op" ? "вы" + (m.sent ? "" : " (ждёт доставки)") : m.from === "user" ? "пользователь" : "") + ": " }),
+            (m.call ? "🔔 " : "") + m.text));
+        }
+        if (!log.children.length) log.append(el("div", { class: "mut", text: "Сообщений пока нет." }));
+        log.scrollTop = log.scrollHeight;
+        if (user > (r.read || 0)) { await api("POST", "chat", { op: "read", id: p.id, seq }); p.unread = 0; }
+      } catch (e) { /* next time */ }
+    };
+    const sendChat = async () => {
+      if (!inp.value.trim()) return;
+      try { await api("POST", "chat", { op: "send", id: p.id, text: inp.value }); inp.value = ""; if (log.firstChild && log.firstChild.className === "mut") clear(log); loadChat(); } catch (e) { flash(note, e.message, true); }
+    };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
+    loadChat();
+    const chatT = setInterval(() => { if (!log.isConnected) clearInterval(chatT); else loadChat(); }, 4000);
+    return el("div", {}, screen, el("h3", { text: "Чат" }), log, el("div", { class: "row" }, inp, el("button", { onclick: sendChat, text: "Отправить" })), t,
       (hw.disks || []).length ? el("div", {}, el("h3", { text: "Диски" }), disks) : el("div", { class: "mut", text: "Подробности о железе появятся после подключения агента версии 0.2.2 и новее." }),
       el("div", { class: "row" }, nm, pj, ni,
         el("button", { class: "pri", onclick: saveLabels, text: "Сохранить" }),
@@ -533,6 +587,33 @@ function viewPassword(host) {
 // ---------- device logins ----------
 // Claude asks to sign in to a device; the password is typed here and goes only to the gateway.
 let loginTick = null, loginsWaiting = 0;
+// chat messages from users the operator has not read: a mark on the tab and a notice (window.opNotify in the operator app)
+let chatUnread = 0, chatTimer = null;
+const chatNotified = {};
+function pollChats(redraw) {
+  clearInterval(chatTimer);
+  const tick = async () => {
+    try {
+      const r = await api("GET", "chat?unread=1");
+      const n = (r.unread || []).reduce((a, x) => a + x.count, 0);
+      for (const u of r.unread || []) {
+        if ((chatNotified[u.id] || 0) >= u.last.seq) continue;
+        chatNotified[u.id] = u.last.seq;
+        const t = (u.last.call ? "Зовёт оператора. " : "") + u.last.text;
+        if (window.opNotify) window.opNotify("Сообщение: " + (u.name || fmtID(u.id)), t);
+        else if (!document.hasFocus() && window.Notification && Notification.permission === "granted") new Notification("Сообщение: " + (u.name || fmtID(u.id)), { body: t });
+      }
+      document.title = (n ? "✉ " : "") + document.title.replace(/^✉ /, "");
+      if (n !== chatUnread) { chatUnread = n; redraw(); }
+    } catch (e) { /* signed out or offline */ }
+  };
+  tick();
+  chatTimer = setInterval(tick, 10000);
+}
+function openScreen(id) {
+  const u = "/ui/view?id=" + String(id).padStart(5, "0");
+  if (window.opOpen) window.opOpen(u); else window.open(u, "pc" + id, "noopener");
+}
 const loginWaits = (s) => s === "pending" || s === "failed" || s === "dropped";
 const loginState = { pending: "ждёт входа", failed: "не удалось — можно повторить", dropped: "соединение потеряно — войдите снова",
   active: "активна", denied: "отклонён", closed: "завершена", expired: "истёк" };

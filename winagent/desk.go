@@ -50,6 +50,7 @@ type DeskState struct {
 	NextTry  time.Time
 	Fails    int
 	Sessions int
+	Viewing  int // live screen sessions
 	LastOp   time.Time
 	Elevated bool
 	Paused   bool
@@ -78,6 +79,7 @@ type Desk struct {
 	poke    chan struct{} // reconnect now
 	ctrlOut chan any
 	lastAct atomic.Int64
+	chatNew atomic.Bool // an operator message the window has not shown yet
 }
 
 func newDesk(conf *DeskConf, service bool, dataDir, exe string) (*Desk, error) {
@@ -113,6 +115,7 @@ func newDesk(conf *DeskConf, service bool, dataDir, exe string) (*Desk, error) {
 	d.st.ID, _ = strconv.Atoi(readSmall(filepath.Join(dataDir, "id.txt")))
 	d.st.Elevated = isElevated()
 	d.st.Service = service
+	go d.extractEmbedded()
 	d.st.Link = linkConnecting
 	return d, nil
 }
@@ -206,6 +209,12 @@ type ctrlMsg struct {
 	Msg   string `json:"msg,omitempty"`
 	Note  string `json:"note,omitempty"`
 	Dial  string `json:"dial,omitempty"` // open: host:port of a device on this PC's network to relay to
+	Kind  string `json:"kind,omitempty"` // open: "" (SSH), "module" (the gateway checks or pushes the view module), "view" (live screen)
+	Sha   string `json:"sha,omitempty"`  // module: SHA-256 of the gateway's build
+	Size  int    `json:"size,omitempty"` // module: its size
+	Ask   bool   `json:"ask,omitempty"`  // view: ask the user first
+	Text  string `json:"text,omitempty"` // chat
+	Seq   int64  `json:"seq,omitempty"`
 }
 
 type helloMsg struct {
@@ -231,11 +240,12 @@ type stateMsg struct {
 	Paused   bool   `json:"paused"`
 	Sessions int    `json:"sessions"`
 	User     string `json:"user,omitempty"`
+	Viewing  int    `json:"viewing"`
 }
 
 func (d *Desk) sendState() {
 	d.mu.Lock()
-	m := stateMsg{T: "state", Elevated: d.st.Elevated, Paused: d.st.Paused, Sessions: d.st.Sessions, User: consoleUser(d.service)}
+	m := stateMsg{T: "state", Elevated: d.st.Elevated, Paused: d.st.Paused, Sessions: d.st.Sessions, User: consoleUser(d.service), Viewing: d.st.Viewing}
 	ch := d.ctrlOut
 	d.mu.Unlock()
 	if ch != nil {
@@ -471,9 +481,16 @@ func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
 				default:
 				}
 			case "open":
-				if m.Dial != "" {
+				switch {
+				case m.Kind == "module":
+					go d.openModule(ctx, m.Tok, m.Sha, m.Size)
+				case m.Kind == "view":
+					go d.openView(ctx, m.Tok, m.Ask)
+				case m.Kind != "":
+					// a newer gateway asks for something this agent does not know
+				case m.Dial != "":
 					go d.openRelay(ctx, m.Tok, m.Dial)
-				} else {
+				default:
 					go d.openStream(ctx, m.Tok)
 				}
 			case "bye":
@@ -485,6 +502,8 @@ func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
 				return errReplaced
 			case "note":
 				d.addLog("msg", m.Note)
+			case "chat":
+				d.chatFromOperator(m.Text)
 			}
 		}
 	}
