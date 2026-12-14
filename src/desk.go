@@ -34,22 +34,22 @@ import (
 )
 
 type DeskCfg struct {
-	Binary     string   `json:"binary"`      // mcpwin-windows-amd64.exe; served with the gateway configuration appended
-	ROKey      string   `json:"ro_key"`      // gateway private keys for the agents (public halves: <path>.pub)
-	RWKey      string   `json:"rw_key"`      //
-	Name       string   `json:"name"`        // shown to users, default: host of public_url
-	AgentURL   string   `json:"agent_url"`   // what agents dial, default public_url
-	AgentCIDRs []string `json:"agent_cidrs"` // who may download and connect agents, default everyone
-	Registry   string   `json:"registry"`    // default: <dir of state_file>/desk.json
-	KnownHosts string   `json:"known_hosts"` // default: <dir of state_file>/desk_known_hosts
-	Socket     string   `json:"socket"`      // default: <dir of state_file>/desk.sock
-	MaxAgents  int      `json:"max_agents"`  // registered ids, default 2000
-	MaxOnline  int      `json:"max_online"`  // default 300
-	NoAutoUpdate bool `json:"no_auto_update"` // do not update agents automatically
-	ForgetDays int      `json:"forget_days"` // ids never used by the operator are dropped after this many days offline, default 30
-	TLSPin     []string `json:"tls_pin"`     // optional SPKI SHA-256 pins handed to agents
-	ViewBinary string   `json:"view_binary"` // mcp016view.exe: the screen-control module, pushed to agents on demand; empty = no live control
-	OpBinary   string   `json:"op_binary"`   // mcp016op.exe: the operator app, served from the web UI
+	Binary       string   `json:"binary"`         // mcpwin-windows-amd64.exe; served with the gateway configuration appended
+	ROKey        string   `json:"ro_key"`         // gateway private keys for the agents (public halves: <path>.pub)
+	RWKey        string   `json:"rw_key"`         //
+	Name         string   `json:"name"`           // shown to users, default: host of public_url
+	AgentURL     string   `json:"agent_url"`      // what agents dial, default public_url
+	AgentCIDRs   []string `json:"agent_cidrs"`    // who may download and connect agents, default everyone
+	Registry     string   `json:"registry"`       // default: <dir of state_file>/desk.json
+	KnownHosts   string   `json:"known_hosts"`    // default: <dir of state_file>/desk_known_hosts
+	Socket       string   `json:"socket"`         // default: <dir of state_file>/desk.sock
+	MaxAgents    int      `json:"max_agents"`     // registered ids, default 2000
+	MaxOnline    int      `json:"max_online"`     // default 300
+	NoAutoUpdate bool     `json:"no_auto_update"` // do not update agents automatically
+	ForgetDays   int      `json:"forget_days"`    // ids never used by the operator are dropped after this many days offline, default 30
+	TLSPin       []string `json:"tls_pin"`        // optional SPKI SHA-256 pins handed to agents
+	ViewBinary   string   `json:"view_binary"`    // mcp016view.exe: the screen-control module, pushed to agents on demand; empty = no live control
+	OpBinary     string   `json:"op_binary"`      // mcp016op.exe: the operator app, served from the web UI
 }
 
 func (c *Config) deskDefaults() error {
@@ -162,7 +162,7 @@ type deskHub struct {
 	chats    map[int][]chatMsg
 	chatT    map[string][]time.Time
 	dirty    bool
-	verSum   string         // client exe the version was read from
+	verSum   string // client exe the version was read from
 	verExe   string
 	updTried map[int]string // version already pushed (or tried) per PC
 	updSlot  chan struct{}
@@ -888,13 +888,14 @@ func (h *deskHub) build(quiet, full bool) ([]byte, string, error) {
 	return out, h.binSum[v], nil
 }
 
-// deskDownloads: path -> quiet, full.
-var deskDownloads = map[string][2]bool{
-	"/dl/mcp016desk.exe":      {false, false},
-	"/dl/mcpdesk.exe":         {false, false}, // links from v0.3.0
-	"/dl/help.exe":            {true, false},  // quiet build: no server name or address on the PC
-	"/dl/mcp016desk-full.exe": {false, true},  // with the screen-control module inside
-	"/dl/help-full.exe":       {true, true},
+// deskDownloads: path -> quiet. With view_binary set every link carries the screen-control module.
+var deskDownloads = map[string]bool{
+	"/dl/mcp016desk.exe": false,
+	"/dl/mcpdesk.exe":    false, // links from v0.3.0
+	"/dl/help.exe":       true,  // quiet build: no server name or address on the PC
+	// links from v0.7.0, no longer shown
+	"/dl/mcp016desk-full.exe": false,
+	"/dl/help-full.exe":       true,
 }
 
 func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -906,12 +907,12 @@ func (h *deskHub) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many downloads, try later", http.StatusTooManyRequests)
 		return
 	}
-	kind, known := deskDownloads[r.URL.Path]
-	if !known || kind[1] && h.cfg.ViewBinary == "" {
+	quiet, known := deskDownloads[r.URL.Path]
+	if !known {
 		http.NotFound(w, r)
 		return
 	}
-	b, _, err := h.build(kind[0], kind[1])
+	b, _, err := h.build(quiet, h.cfg.ViewBinary != "")
 	if err != nil {
 		log.Printf("desk download: %v", err)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -935,37 +936,30 @@ h1{margin:0 0 4px;font-size:26px}.sub{color:#8b949e;margin:0 0 24px}
 a.btn{display:inline-block;background:#238636;color:#fff;text-decoration:none;font-weight:600;padding:14px 26px;border-radius:10px;font-size:18px}
 a.btn.alt{background:#30363d}a.btn.alt:hover{background:#3d444d}
 .btns{display:flex;flex-wrap:wrap;gap:10px}.btns a.btn{margin:0}.btns a.btn small{display:block;font-size:12px;font-weight:400;opacity:.85}
-.full{margin-top:12px;font-size:14px;color:#8b949e}.full a{color:#56d4dd}
 a.btn:hover{background:#2ea043}ol{padding-left:22px;margin:24px 0}li{margin:8px 0}.small{color:#8b949e;font-size:13px;word-break:break-all}
 b{color:#56d4dd}</style></head><body><main>
 <h1>◆ Удалённая помощь</h1><p class="sub">сервер {{name}}</p>
 <div class="btns"><a class="btn" href="/dl/mcp016desk.exe">Скачать для Windows<small>показывает имя сервера</small></a>
 <a class="btn alt" href="/dl/help.exe">Скачать для Windows (скрытая)<small>без имени и адреса сервера</small></a></div>
-{{full}}
 <ol><li>Скачайте и запустите программу (<b>mcp016desk.exe</b> или <b>help.exe</b>). Windows спросит разрешение на права администратора — лучше разрешить, но можно и отказаться.</li>
 <li>В окне программы появится <b>ID из 5 цифр</b> — назовите его оператору (кнопка «Копировать ID» скопирует его).</li>
 <li>Пока окно открыто, оператор может помочь. Все его действия видны в окне; <b>P</b> — пауза, закрыть окно — отключить доступ.</li></ol>
 <p class="small">Если Windows предупредит о неизвестном издателе: «Подробнее» → «Выполнить в любом случае».<br>{{sums}}</p>
 </main></body></html>`
 
-const deskPageFull = `<div class="full">С модулем управления экраном внутри (не нужно докачивать): <a href="/dl/mcp016desk-full.exe">обычная</a> · <a href="/dl/help-full.exe">скрытая</a></div>`
-
 func (h *deskHub) handlePage(w http.ResponseWriter, r *http.Request) {
 	var sums []string
-	full := ""
-	variants := [][3]any{{"SHA-256", false, false}, {"SHA-256 (скрытая)", true, false}}
-	if h.cfg.ViewBinary != "" {
-		full = deskPageFull
-		variants = append(variants, [3]any{"SHA-256 (полная)", false, true}, [3]any{"SHA-256 (скрытая полная)", true, true})
-	}
-	for _, v := range variants {
-		_, sum, err := h.build(v[1].(bool), v[2].(bool))
+	for _, v := range []struct {
+		name  string
+		quiet bool
+	}{{"SHA-256", false}, {"SHA-256 (скрытая)", true}} {
+		_, sum, err := h.build(v.quiet, h.cfg.ViewBinary != "")
 		if err != nil {
 			sum = "недоступно"
 		}
-		sums = append(sums, v[0].(string)+": "+sum)
+		sums = append(sums, v.name+": "+sum)
 	}
-	page := strings.NewReplacer("{{name}}", htmlEsc(h.cfg.Name), "{{full}}", full, "{{sums}}", strings.Join(sums, "<br>")).Replace(deskPage)
+	page := strings.NewReplacer("{{name}}", htmlEsc(h.cfg.Name), "{{sums}}", strings.Join(sums, "<br>")).Replace(deskPage)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, page)
 }

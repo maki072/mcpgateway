@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,7 +11,7 @@ import (
 	"time"
 )
 
-// Four downloads: normal and hidden, each without and with the screen module inside.
+// Two links, normal and hidden; with view_binary both carry the screen module.
 func TestDeskBuildVariants(t *testing.T) {
 	d := t.TempDir()
 	agent, view := filepath.Join(d, "agent.exe"), filepath.Join(d, "view.exe")
@@ -26,11 +25,11 @@ func TestDeskBuildVariants(t *testing.T) {
 		h.handleDownload(rr, httptest.NewRequest("GET", path, nil))
 		return rr.Code, rr.Body.Bytes()
 	}
-	if c, _ := get("/dl/mcp016desk-full.exe"); c != http.StatusNotFound {
-		t.Fatalf("full build without view_binary: %d", c)
+	if c, b := get("/dl/mcp016desk.exe"); c != 200 || strings.Contains(string(b), "MCPVIEW1") {
+		t.Fatalf("download without view_binary: %d", c)
 	}
 	h.cfg.ViewBinary = view
-	for path, want := range map[string][2]bool{"/dl/mcp016desk.exe": {false, false}, "/dl/help.exe": {true, false},
+	for path, want := range map[string][2]bool{"/dl/mcp016desk.exe": {false, true}, "/dl/help.exe": {true, true},
 		"/dl/mcp016desk-full.exe": {false, true}, "/dl/help-full.exe": {true, true}} {
 		c, b := get(path)
 		if c != 200 || string(b[len(b)-8:]) != "MCPDESK1" {
@@ -56,11 +55,11 @@ func TestDeskBuildVariants(t *testing.T) {
 			}
 		}
 	}
-	// the page lists all four sums
+	// the page lists both sums and only the two links
 	rr := httptest.NewRecorder()
 	h.handlePage(rr, httptest.NewRequest("GET", "/", nil))
 	page := rr.Body.String()
-	if strings.Count(page, "SHA-256") < 4 || !strings.Contains(page, "/dl/help-full.exe") || strings.Contains(page, "недоступно") {
+	if strings.Count(page, "SHA-256") != 2 || strings.Contains(page, "-full.exe") || strings.Contains(page, "недоступно") {
 		t.Fatalf("page: %s", page)
 	}
 }

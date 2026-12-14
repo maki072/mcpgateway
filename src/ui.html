@@ -417,8 +417,6 @@ async function viewPCs(host) {
   filter.addEventListener("input", () => draw());
   const drawLinks = (r) => clear(links).append(
     el("a", { href: "/dl/mcp016desk.exe", text: "программа" }), " · ", el("a", { href: "/dl/help.exe", text: "скрытая" }),
-    ...(r.view ? [" · ", el("a", { href: "/dl/mcp016desk-full.exe", text: "с экраном", title: "Модуль управления экраном уже внутри: не нужно докачивать" }),
-      " · ", el("a", { href: "/dl/help-full.exe", text: "скрытая с экраном" })] : []),
     ...(r.opapp ? [" · ", el("a", { href: "/ui/api/opapp", text: "приложение оператора" })] : []));
   async function load() {
     if (!host.isConnected) { clearInterval(timer); return; }

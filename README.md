@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.8.0:
-`7a8ab5c3e926eee49a3a18cfde05dc475400c308a7b51f4744f08e5cb8f791f0`
+Expected SHA-256 for v0.8.1:
+`755ce258f19cdc9cabbb1147f99c70d88b4cd50aa8b3fa9990d7caf26dd5f8de`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -164,7 +164,7 @@ Optional: `name` (shown to users, default the host of `public_url`), `agent_url`
 
 End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2E=1 go test -run DeskE2E .`
 
-**Live screen control (`mcp016view`).** The operator opens a PC's screen from the web UI («Компьютеры» → «🖥 Экран», page `/ui/view?id=<id>`) or from the operator app; both have the same features. The screen module is a separate exe so that the agent stays small: the gateway pushes it to the PC on the first screen session (checked by SHA-256, kept in `%LOCALAPPDATA%\mcpdesk\modules` or, for the service, next to the service exe), or it comes inside the *full* downloads `/dl/mcp016desk-full.exe` and `/dl/help-full.exe` (the hidden full build keeps `"hide": true` like `help.exe`). The user is asked (Yes/No, 60 s) only if the PC has «спрашивать пользователя» ticked; otherwise the operator connects at once. An orange frame around the screen shows the session; the agent's window logs it.
+**Live screen control (`mcp016view`).** The operator opens a PC's screen from the web UI («Компьютеры» → «🖥 Экран», page `/ui/view?id=<id>`) or from the operator app; both have the same features. The screen module is a separate exe so that the agent stays small: the gateway pushes it to the PC on the first screen session (checked by SHA-256, kept in `%LOCALAPPDATA%\mcpdesk\modules` or, for the service, next to the service exe), or it comes inside the downloaded program: with `view_binary` set, `/dl/mcp016desk.exe` and `/dl/help.exe` both carry it. The user is asked (Yes/No, 60 s) only if the PC has «спрашивать пользователя» ticked; otherwise the operator connects at once. An orange frame around the screen shows the session; the agent's window logs it.
 
 - Picture: codec chosen automatically — AV1 on the GPU, H.264 on the GPU (NVIDIA, Intel, AMD through Media Foundation), Windows' software H.264, or lossless-ish tiles (PNG/JPEG) — and switchable by hand in the viewer. Capture by DXGI Desktop Duplication (GDI fallback); it follows the secure desktop, so UAC prompts and the lock screen are visible when the service runs. Flow control by viewer acknowledgements, bitrate adapts to the link; a still picture is sharpened by a lossless tile layer over the video. Browsers decode with WebCodecs (Chrome, Edge, Firefox 130+, Safari 17+); without it the viewer switches to tiles.
 - Input: mouse, wheel, keyboard by scan code (the PC's own layout applies), «Напечатать текст» for any text, Win/Alt+Tab and others in full screen (Keyboard Lock) or in the app, Ctrl+Alt+Del when the service runs («Клавиши» menu or Ctrl+Alt+End). Clipboard text both ways. Several monitors, scale 100/75/50 %, view-only mode.
@@ -176,6 +176,9 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.8.1
+- Two download links only, normal and hidden; both carry the screen-control module (when `view_binary` is set). The `-full.exe` addresses still work but are not shown.
 
 ### v0.8.0
 - Automatic agent updates: a PC that connects with an older version than the client exe on the gateway gets the same update as `rd update` once it is idle (no operator session, access not paused). One attempt per version and PC until the gateway restarts; each one is in the audit log as `desk_autoupdate`. Updates are by version number only, so bump `mcpwin`'s version for every released build.
