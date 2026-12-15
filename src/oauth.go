@@ -122,6 +122,14 @@ func (s *Store) revokeFamilyLocked(fam string) {
 	}
 }
 
+// revokeAll signs every MCP client out.
+func (s *Store) revokeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Tokens, s.codes, s.pending = map[string]*Token{}, map[string]*authCode{}, map[string]*pendingAuth{}
+	s.saveLocked()
+}
+
 func (s *Store) issueLocked(clientID, family string) (access, refresh string) {
 	access, refresh = randToken(32), randToken(32)
 	s.Tokens[sha(access)] = &Token{Kind: "access", ClientID: clientID, Family: family, Exp: time.Now().Add(accessTTL).Unix()}
@@ -263,12 +271,24 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 			k string
 			t int64
 		}
+		inUse := map[string]bool{}
+		for _, t := range a.st.Tokens {
+			inUse[t.ClientID] = true
+		}
 		var all []kv
 		for k, v := range a.st.Clients {
-			all = append(all, kv{k, v.Created})
+			if !inUse[k] { // never evict a client that holds tokens
+				all = append(all, kv{k, v.Created})
+			}
 		}
 		sort.Slice(all, func(i, j int) bool { return all[i].t < all[j].t })
-		for _, e := range all[:len(all)-maxClients+1] {
+		need := len(a.st.Clients) - maxClients + 1
+		if need > len(all) {
+			a.st.mu.Unlock()
+			oauthErr(w, 503, "temporarily_unavailable", "too many registered clients")
+			return
+		}
+		for _, e := range all[:need] {
 			delete(a.st.Clients, e.k)
 		}
 	}
@@ -358,15 +378,21 @@ func (a *App) authorize(w http.ResponseWriter, r *http.Request) {
 	p := &pendingAuth{ClientID: cl.ID, RedirectURI: red, Challenge: q.Get("code_challenge"), State: q.Get("state"), Exp: time.Now().Add(10 * time.Minute)}
 	rid := randToken(24)
 	a.st.mu.Lock()
-	if len(a.st.pending) > 100 { // drop expired entries first, then everything as a last resort
+	if len(a.st.pending) > 100 { // drop expired entries first, then the oldest one: a flood must not wipe a login in progress at once
 		now := time.Now()
 		for k, v := range a.st.pending {
 			if now.After(v.Exp) {
 				delete(a.st.pending, k)
 			}
 		}
-		if len(a.st.pending) > 200 {
-			a.st.pending = map[string]*pendingAuth{}
+		if len(a.st.pending) > 1000 {
+			oldest := ""
+			for k, v := range a.st.pending {
+				if oldest == "" || v.Exp.Before(a.st.pending[oldest].Exp) {
+					oldest = k
+				}
+			}
+			delete(a.st.pending, oldest)
 		}
 	}
 	a.st.pending[rid] = p

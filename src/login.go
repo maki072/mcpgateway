@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -105,6 +107,7 @@ type devLogin struct {
 	token           string
 	dg              *digestChal
 	nc              int
+	shown           atomic.Pointer[dlInfo] // for lists while mu is held by a slow device
 }
 
 func waiting(state string) bool { return state == "pending" || state == "failed" || state == "dropped" }
@@ -138,9 +141,14 @@ func (s *dlStore) list() []dlInfo {
 	s.mu.Unlock()
 	out := make([]dlInfo, 0, len(ds))
 	for _, d := range ds {
-		d.mu.Lock()
-		out = append(out, d.dlInfo)
-		d.mu.Unlock()
+		if d.mu.TryLock() {
+			i := d.dlInfo
+			d.mu.Unlock()
+			d.shown.Store(&i)
+			out = append(out, i)
+		} else if i := d.shown.Load(); i != nil { // busy with the device: the last known state
+			out = append(out, *i)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
 	return out
@@ -152,7 +160,9 @@ func (s *dlStore) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, d := range s.m {
-		d.mu.Lock()
+		if !d.mu.TryLock() { // busy with the device: the next sweep will see it
+			continue
+		}
 		switch {
 		case (d.State == "pending" || d.State == "failed") && now.After(d.Created.Add(dlPendingTTL)):
 			d.endLocked("expired", "не подтверждён вовремя")
@@ -237,12 +247,47 @@ func (d *devLogin) endLocked(state, note string) {
 
 // mask hides the session's secrets in text that goes back to Claude.
 func (d *devLogin) mask(s string) string {
-	for _, v := range []string{d.pass, d.elev, d.otp, d.token} {
-		if v != "" {
-			s = strings.ReplaceAll(s, v, "***")
-		}
+	for _, v := range d.secrets() {
+		s = strings.ReplaceAll(s, v, "***")
 	}
 	return maskSecrets(s)
+}
+
+// secrets lists the session's secrets in the forms a device may echo them, longest first.
+func (d *devLogin) secrets() []string {
+	var out []string
+	for _, v := range []string{d.pass, d.elev, d.otp, d.token} {
+		if v == "" {
+			continue
+		}
+		js, _ := json.Marshal(v)
+		out = append(out, v, url.QueryEscape(v), html.EscapeString(v), string(js[1:len(js)-1]))
+	}
+	if d.pass != "" {
+		out = append(out, base64.StdEncoding.EncodeToString([]byte(d.User+":"+d.pass)))
+	}
+	if u, err := url.Parse(d.Target); err == nil && d.jar != nil {
+		for _, c := range d.jar.Cookies(u) {
+			if len(c.Value) >= 8 {
+				out = append(out, c.Value)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// maskCut masks text that was cut at a byte limit: a secret split by the cut leaves no prefix behind.
+func (d *devLogin) maskCut(s string) string {
+	for _, v := range d.secrets() {
+		for n := min(len(v)-1, len(s)); n > 0; n-- {
+			if strings.HasSuffix(s, v[:n]) {
+				s = s[:len(s)-n]
+				break
+			}
+		}
+	}
+	return d.mask(s)
 }
 
 // ---- request ----
@@ -461,7 +506,10 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 	devLogins.mu.Lock()
 	open := 0
 	for _, o := range devLogins.m {
-		o.mu.Lock()
+		if !o.mu.TryLock() { // busy means open
+			open++
+			continue
+		}
 		if waiting(o.State) || o.State == "active" {
 			open++
 		}
@@ -472,6 +520,8 @@ func (a *App) dlRequest(ctx context.Context, x loginArgs) (string, error) {
 		return "", errors.New("too many open logins: close some with op=close")
 	}
 	d.ID = "L" + strings.NewReplacer("-", "x", "_", "y").Replace(randToken(6))
+	first := d.dlInfo
+	d.shown.Store(&first)
 	devLogins.m[d.ID] = d
 	devLogins.mu.Unlock()
 	return fmt.Sprintf("login %s requested (%s). Ask the user to open %s/ui/#logins and sign in there within 15 minutes; never ask for the password in chat. "+
@@ -745,10 +795,14 @@ func (a *App) dlKnownHosts() string {
 }
 
 func (a *App) dlSSHBase(d *devLogin) []string {
+	check, known := "accept-new", a.dlKnownHosts()
+	if _, ok := a.cfg.Hosts[d.Target]; ok && d.viaID == 0 { // an alias: its key is already pinned for ssh exec
+		check, known = "yes", a.cfg.KnownHosts
+	}
 	args := []string{"-F", "/dev/null",
 		"-o", "ControlPath=" + filepath.Join(d.dir, "c"),
-		"-o", "StrictHostKeyChecking=accept-new",
-		"-o", "UserKnownHostsFile=" + a.dlKnownHosts(),
+		"-o", "StrictHostKeyChecking=" + check,
+		"-o", "UserKnownHostsFile=" + known,
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
 		"-o", "ConnectTimeout=" + strconv.Itoa(orInt(d.p.ConnectTimeoutSec, 10)),
@@ -1063,6 +1117,9 @@ func (a *App) dlEnsureSSH(d *devLogin) error {
 	return nil
 }
 
+// dlChangeRe: commands that change a device, at the start of a command. A speed bump, not a sandbox.
+var dlChangeRe = regexp.MustCompile(`(?im)(^|[;&|(])\s*(sudo\s+(-\S+\s+)*)?(/\S*/)?(reboot|reload|poweroff|rm|rmdir|mv|dd|tee|truncate|kill|killall|pkill|useradd|userdel|usermod|service|undo)\b|[^0-9&>]>{1,2}\s*[^&\s]`)
+
 func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 	d, err := devLogins.get(x.ID)
 	if err != nil {
@@ -1093,6 +1150,10 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 		if remote, filters, err = readPipeline(x.Command); err != nil {
 			return "", err
 		}
+	}
+	// no mcp-ro-shell on these devices: the gateway is the only guard of mode=read
+	if x.Mode == "read" && (disruptive.MatchString(x.Command+"\n"+x.Stdin) || dlChangeRe.MatchString(x.Command+"\n"+x.Stdin)) {
+		return "", errors.New("the command can change the device: use mode=write with reason and backup_note")
 	}
 	d.mu.Lock()
 	if err := a.dlEnsureSSH(d); err != nil {
@@ -1164,7 +1225,7 @@ func (a *App) dlExec(ctx context.Context, x loginArgs) (string, error) {
 	to = min(to, maxTimeout)
 	cctx, cancel := context.WithTimeout(ctx, time.Duration(to)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, a.cfg.SSHBin, append(args, d.addr, remote)...)
+	cmd := exec.CommandContext(cctx, a.cfg.SSHBin, append(args, d.addr, "--", remote)...)
 	cmd.Env = cleanEnv()
 	var so, se limitedBuf
 	cmd.Stdout, cmd.Stderr = &so, &se
@@ -1224,7 +1285,7 @@ const dlProbeMark = "mcpgw-probe"
 func (a *App) dlExecWorks(ctx context.Context, args []string, addr string, done <-chan struct{}) (bool, error) {
 	cctx, cancel := context.WithTimeout(ctx, dlProbeWait)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, a.cfg.SSHBin, append(args, addr, "echo "+dlProbeMark)...)
+	cmd := exec.CommandContext(cctx, a.cfg.SSHBin, append(args, addr, "--", "echo "+dlProbeMark)...)
 	cmd.Env = cleanEnv()
 	cmd.WaitDelay = time.Second
 	var so, se limitedBuf
@@ -1775,9 +1836,13 @@ func (a *App) dlHTTP(ctx context.Context, x loginArgs) (string, error) {
 			fmt.Fprintf(&sb, "%s: [%d cookie(s) kept by the gateway]\n", k, len(resp.Header[k]))
 			continue
 		}
-		fmt.Fprintf(&sb, "%s: %s\n", k, clip(strings.Join(resp.Header[k], ", "), 300))
+		fmt.Fprintf(&sb, "%s: %s\n", k, clip(d.mask(strings.Join(resp.Header[k], ", ")), 300))
 	}
-	sb.WriteString("\n" + render(data))
+	text := d.mask(string(data))
+	if trunc {
+		text = d.maskCut(string(data))
+	}
+	sb.WriteString("\n" + render([]byte(text))) // mask first: render may turn the body into hex
 	if trunc {
 		fmt.Fprintf(&sb, "\n[body truncated at %d bytes]", max)
 	}

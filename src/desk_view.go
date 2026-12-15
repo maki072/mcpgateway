@@ -69,11 +69,9 @@ func (h *deskHub) viewReady(id int) error {
 	if h.cfg.ViewBinary == "" {
 		return errors.New("управление экраном на шлюзе не настроено (desk.view_binary)")
 	}
-	h.mu.Lock()
-	ag, lv := h.agents[id], h.live[id]
-	h.mu.Unlock()
+	ag, lv, known := h.agent(id)
 	switch {
-	case ag == nil:
+	case !known:
 		return fmt.Errorf("pc-%05d не зарегистрирован", id)
 	case lv == nil:
 		return fmt.Errorf("pc-%05d не в сети", id)

@@ -385,8 +385,35 @@ type agentState struct {
 	Viewing  int    `json:"viewing"` // live screen sessions
 }
 
+// evictLocked frees one place: the offline PC nobody has ever used, not seen for the longest time.
+func (h *deskHub) evictLocked() bool {
+	var old *deskAgent
+	for id, ag := range h.agents {
+		if !ag.Used && ag.Note == "" && ag.Name == "" && ag.Project == "" && h.live[id] == nil && (old == nil || ag.LastSeen.Before(old.LastSeen)) {
+			old = ag
+		}
+	}
+	if old == nil {
+		return false
+	}
+	delete(h.agents, old.ID)
+	delete(h.byKey, old.Key)
+	return true
+}
+
+// pruneRates forgets addresses whose newest event is over an hour old.
+func pruneRates(ms ...map[string][]time.Time) {
+	for _, m := range ms {
+		for k, l := range m {
+			if len(l) == 0 || time.Since(l[len(l)-1]) > time.Hour {
+				delete(m, k)
+			}
+		}
+	}
+}
+
 func (h *deskHub) assignLocked(want int) (int, error) {
-	if len(h.agents) >= h.cfg.MaxAgents {
+	if len(h.agents) >= h.cfg.MaxAgents && !h.evictLocked() {
 		return 0, errors.New("на сервере нет мест для новых компьютеров, сообщите оператору")
 	}
 	if want >= 10000 && want <= 99999 {
@@ -404,6 +431,23 @@ func (h *deskHub) assignLocked(want int) (int, error) {
 	return 0, errors.New("no free id")
 }
 
+const maxAgentMsg = 256 << 10 // one JSON message of an agent
+
+// msgReader bounds the bytes read for one message; the caller refills n before each Decode.
+type msgReader struct {
+	r io.Reader
+	n int
+}
+
+func (m *msgReader) Read(p []byte) (int, error) {
+	if m.n <= 0 {
+		return 0, errors.New("agent message too large")
+	}
+	n, err := m.r.Read(p[:min(len(p), m.n)])
+	m.n -= n
+	return n, err
+}
+
 func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 	ip := ipKey(clientIP(r))
 	ws, err := wsUpgrade(w, r)
@@ -412,7 +456,8 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 	enc := json.NewEncoder(ws)
-	dec := json.NewDecoder(io.LimitReader(ws, 1<<30))
+	lim := &msgReader{r: ws, n: maxAgentMsg}
+	dec := json.NewDecoder(lim)
 	fail := func(msg string) {
 		_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_ = enc.Encode(map[string]string{"t": "error", "msg": msg})
@@ -470,6 +515,7 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 	} else {
 		h.dirty = true
 	}
+	now := *ag // for the audit log: the record itself may be read only under h.mu
 	h.mu.Unlock()
 	if old != nil { // a new copy (elevated restart, update, the service) takes over
 		select {
@@ -478,7 +524,7 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 		}
 		go func() { time.Sleep(2 * time.Second); old.conn.Close() }()
 	}
-	h.a.audit.log(map[string]any{"ev": "desk_online", "id": id, "new": !known, "ip": ip, "host": ag.Host, "user": ag.User, "mode": ag.Mode, "ver": ag.Ver, "elevated": ag.Elevated})
+	h.a.audit.log(map[string]any{"ev": "desk_online", "id": id, "new": !known, "ip": ip, "host": now.Host, "user": now.User, "mode": now.Mode, "ver": now.Ver, "elevated": now.Elevated})
 	go h.a.autoUpdate(lv)
 	defer func() {
 		h.mu.Lock()
@@ -522,6 +568,7 @@ func (h *deskHub) handleLink(w http.ResponseWriter, r *http.Request) {
 	}()
 	for {
 		_ = ws.SetReadDeadline(time.Now().Add(100 * time.Second))
+		lim.n = maxAgentMsg
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
 			return
@@ -573,7 +620,7 @@ func (h *deskHub) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case ch <- ws:
-	default:
+	case <-time.After(2 * time.Second): // the caller gave up
 		ws.Close()
 	}
 }
@@ -585,13 +632,22 @@ func (h *deskHub) openStream(id int) (net.Conn, error) { return h.openStreamTo(i
 // would answer a relay request with their own SSH server.
 const relayMinVer = "0.2.6"
 
+// agent returns a copy of the PC's record (the original may be read only under h.mu) and its connection, if any.
+func (h *deskHub) agent(id int) (deskAgent, *deskLive, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ag := h.agents[id]
+	if ag == nil {
+		return deskAgent{}, nil, false
+	}
+	return *ag, h.live[id], true
+}
+
 // relayReady says whether pc-<id> can relay a device login.
 func (h *deskHub) relayReady(id int) error {
-	h.mu.Lock()
-	ag, lv := h.agents[id], h.live[id]
-	h.mu.Unlock()
+	ag, lv, known := h.agent(id)
 	switch {
-	case ag == nil:
+	case !known:
 		return fmt.Errorf("pc-%05d is not registered", id)
 	case lv == nil:
 		return fmt.Errorf("pc-%05d is offline", id)
@@ -665,8 +721,9 @@ func (h *deskHub) openStreamMsg(id int, msg func(tok string) any, wait time.Dura
 	h.mu.Lock()
 	lv := h.live[id]
 	if lv == nil {
+		known := h.agents[id] != nil // read the map before the lock is released
 		h.mu.Unlock()
-		if h.agents[id] == nil {
+		if !known {
 			return nil, fmt.Errorf("pc-%05d is not registered", id)
 		}
 		return nil, fmt.Errorf("pc-%05d is offline (the program is not running or has no network)", id)
@@ -679,7 +736,7 @@ func (h *deskHub) openStreamMsg(id int, msg func(tok string) any, wait time.Dura
 		return nil, fmt.Errorf("pc-%05d: the user paused access", id)
 	}
 	tok := randToken(24)
-	ch := make(chan net.Conn, 1)
+	ch := make(chan net.Conn) // unbuffered: a late stream has no receiver and is closed by handleStream
 	h.pending[tok] = ch
 	if a := h.agents[id]; a != nil && !a.Used {
 		a.Used, h.dirty = true, true
@@ -818,6 +875,7 @@ func runDeskPipe(args []string) int {
 func (h *deskHub) maintain() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	pruneRates(h.regTimes, h.dlTimes, h.chatT)
 	cut := time.Now().AddDate(0, 0, -h.cfg.ForgetDays)
 	for id, ag := range h.agents {
 		if !ag.Used && ag.Note == "" && h.live[id] == nil && ag.LastSeen.Before(cut) {
@@ -982,10 +1040,8 @@ func (a *App) deskHost(name string) (HostCfg, bool) {
 		return HostCfg{}, false
 	}
 	id, _ := strconv.Atoi(m[1])
-	a.desk.mu.Lock()
-	ag := a.desk.agents[id]
-	a.desk.mu.Unlock()
-	if ag == nil {
+	ag, _, known := a.desk.agent(id)
+	if !known {
 		return HostCfg{}, false
 	}
 	hc := HostCfg{Addr: fmt.Sprintf("pc-%05d", id), Port: 22, Desc: "mcp016desk " + ag.Host, OS: "windows", SCPLegacy: true,

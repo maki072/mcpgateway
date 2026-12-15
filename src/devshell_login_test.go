@@ -17,8 +17,12 @@ func fakeSSH(args []string) int {
 	if batch && slices.Contains(args, "-tt") { // a shell as one more channel: no command after the address
 		batch = false
 	}
-	if batch { // a command on a channel of its own: ... addr command
-		addr, cmd := args[len(args)-2], args[len(args)-1]
+	if batch { // a command on a channel of its own: ... addr -- command
+		if args[len(args)-2] != "--" {
+			fmt.Println("no -- before the command")
+			return 2
+		}
+		addr, cmd := args[len(args)-3], args[len(args)-1]
 		switch addr {
 		case "fastpath": // QSW-3310 through connection sharing: only the prompt, no exit status
 			fmt.Print("\r\n(QSW-3310-test) # ")

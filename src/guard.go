@@ -191,6 +191,10 @@ func (a *App) remoteReady() bool {
 func (a *App) checkLogin(ctx context.Context, r *http.Request, pass, code, tsToken string, ui bool) (int, string) {
 	ip := clientIP(r)
 	ipS := ip.String()
+	// one attempt at a time per address: parallel requests must not all pass locked() before the first fail()
+	gate := &a.ipl.get(ip).gate
+	gate.Lock()
+	defer gate.Unlock()
 	ev := func(name string, extra map[string]any) {
 		m := map[string]any{"ev": name, "ip": ipS, "ui": ui}
 		for k, v := range extra {

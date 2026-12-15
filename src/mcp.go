@@ -177,7 +177,9 @@ func (a *App) callTool(r *http.Request, cid string, params json.RawMessage) (any
 		p.Arguments = json.RawMessage("{}")
 	}
 	start := time.Now()
-	text, logFields, err := t.Run(r.Context(), a, p.Arguments)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute) // below WriteTimeout, so that the answer still gets out
+	defer cancel()
+	text, logFields, err := t.Run(ctx, a, p.Arguments)
 	ev := map[string]any{"ev": "tool", "tool": t.Name, "client": cid, "ip": clientIP(r).String(), "ms": time.Since(start).Milliseconds(), "ok": err == nil}
 	for k, v := range logFields {
 		ev[k] = v

@@ -221,6 +221,7 @@ func (a *App) uiPassword(w http.ResponseWriter, r *http.Request) {
 		keep = c.Value
 	}
 	a.sess.dropOthers(keep)
+	a.st.revokeAll() // a leaked passphrase may already have produced tokens
 	a.audit.log(map[string]any{"ev": "password_changed", "ip": clientIP(r).String(), "backup": bak})
 	writeJSON(w, 200, map[string]string{"message": "Пароль изменён. Другие сеансы веб-интерфейса завершены."})
 }

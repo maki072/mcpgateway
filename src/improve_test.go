@@ -69,6 +69,15 @@ func TestMaskSecrets(t *testing.T) {
 		`"require_password": true`:                          `"require_password": true`,
 		"PasswordAuthentication=prohibit-password":          "PasswordAuthentication=prohibit-password",
 		"password=yes-if-no-key-but-not-really":             "password=***",
+		"sshpass -p Hunter2Hunter2 ssh x":                   "sshpass -p *** ssh x",
+		"mysql -uroot -pHunter2Hunter2 -e 1":                "mysql -uroot -p*** -e 1",
+		"curl -u admin:Hunter2Hunter2 http://x":             "curl -u admin:*** http://x",
+		"curl https://admin:Hunter2Hunter2@x/y":             "curl https://admin:***@x/y",
+		"tool --password Hunter2Hunter2 -v":                 "tool --password *** -v",
+		"tool --password $PW -v":                            "tool --password $PW -v",
+		"tool --password-file /etc/pw":                      "tool --password-file /etc/pw",
+		"http://10.0.0.1:8080/a@b":                          "http://10.0.0.1:8080/a@b",
+		"docker run -p 80:80 x; ss -p":                      "docker run -p 80:80 x; ss -p",
 	}
 	for in, want := range cases {
 		if got := maskSecrets(in); got != want {

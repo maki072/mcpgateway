@@ -156,7 +156,7 @@ func (a *App) chatText(id, n int) string {
 		if m.From == "op" && !m.Sent {
 			who += " (not delivered yet)"
 		}
-		fmt.Fprintf(&sb, "%s %s: %s\n", m.At.Local().Format("2006-01-02 15:04"), who, m.Text)
+		fmt.Fprintf(&sb, "%s %s: %s\n", m.At.Local().Format("2006-01-02 15:04"), who, strings.ReplaceAll(m.Text, "\n", "\n    | "))
 	}
 	return sb.String()
 }

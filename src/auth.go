@@ -230,6 +230,7 @@ var stdinReader = bufio.NewReader(os.Stdin)
 // Limiter locks logins globally after repeated failures (there is exactly one operator).
 // Lock time escalates with every lockout and resets only after a successful login.
 type Limiter struct {
+	gate     sync.Mutex // held for a whole login attempt
 	mu       sync.Mutex
 	fails    []time.Time
 	lockedTo time.Time

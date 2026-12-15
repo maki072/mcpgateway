@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // rd: remote help for Windows PCs running mcpdesk. Commands themselves go through ssh exec with host "pc-<id>";
@@ -57,7 +59,7 @@ func (a *App) deskCall(ctx context.Context, id int, write bool, cmd string, stdi
 	if write {
 		args = append(args, "-o", winAgentEnv(execArgs{Reason: reason, BackupNote: "rd", AllowDisruptiv: disruptive}))
 	}
-	args = append(args, "-p", "22", user+"@"+h.Addr, cmd)
+	args = append(args, "-p", "22", user+"@"+h.Addr, "--", cmd)
 	c := exec.CommandContext(cctx, a.cfg.SSHBin, args...)
 	c.Env = cleanEnv()
 	so := &capBuf{max: 40 << 20}
@@ -247,7 +249,7 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 			}
 		}
 		js, _ := json.Marshal(x.Actions)
-		lf["actions"] = clip(string(js), 1000)
+		lf["actions"] = clip(string(auditActions(x.Actions)), 1000)
 		a.deskTell(id, "оператор управляет мышью/клавиатурой")
 		s, lf, err := write("mcpwin input", js, false, 120*time.Second)
 		if err != nil || !x.Screenshot {
@@ -304,6 +306,20 @@ func (a *App) rdRun(ctx context.Context, op string, x rdArgs) (string, map[strin
 		return a.deskPush(ctx, id, x.Reason)
 	}
 	return "", lf, errors.New("op must be one of: list status info diag screens session screenshot input clipboard message ask chat elevate restorepoint service update note forget")
+}
+
+// auditActions is the actions list for the audit log: typed text may be a password, so only its length is kept.
+func auditActions(acts []map[string]any) []byte {
+	out := make([]map[string]any, 0, len(acts))
+	for _, act := range acts {
+		c := maps.Clone(act)
+		if s, ok := c["text"].(string); ok {
+			c["text"] = fmt.Sprintf("[%d chars]", utf8.RuneCountInString(s))
+		}
+		out = append(out, c)
+	}
+	b, _ := json.Marshal(out)
+	return b
 }
 
 func rdTool() tool {

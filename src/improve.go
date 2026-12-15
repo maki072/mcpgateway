@@ -29,6 +29,15 @@ var settingValue = regexp.MustCompile(`(?i)^["']?(true|false|none|null|enabled?|
 
 var secretAuth = regexp.MustCompile(`(?i)(authorization:\s*(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}`)
 
+// secretArgs: secrets given on a command line or inside a URL. Group 1 is kept; a $variable is not a secret.
+var secretArgs = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(\s--?(?:password|passwd|passphrase|token|secret|api-key)\s+)("[^"\n]+"|'[^'\n]+'|[^\s"'$-][^\s"']*)`),
+	regexp.MustCompile(`(\bsshpass\s+-p\s*)("[^"\n]+"|'[^'\n]+'|[^\s"'$][^\s"']*)`),
+	regexp.MustCompile(`(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^|;&\n]*?\s-p)("[^"\n]+"|'[^'\n]+'|[^\s"'$][^\s"']*)`),
+	regexp.MustCompile(`(\bcurl(?:\.exe)?\b[^|;&\n]*?\s(?:-u|--user)\s*["']?[^\s:"']+:)([^\s"'$][^\s"']*)`),
+	regexp.MustCompile(`([a-z][a-z0-9+.-]*://[^/\s:@"']+:)([^/\s@"'$][^/\s@"']*)@`),
+}
+
 // maskSecrets replaces private keys, well-known token formats and secret-looking assignments with ***.
 func maskSecrets(s string) string {
 	if s == "" {
@@ -42,6 +51,13 @@ func maskSecrets(s string) string {
 		return "***"
 	})
 	s = secretAuth.ReplaceAllString(s, "${1}***")
+	for i, re := range secretArgs {
+		rep := "${1}***"
+		if i == len(secretArgs)-1 {
+			rep += "@"
+		}
+		s = re.ReplaceAllString(s, rep)
+	}
 	s = secretAssign.ReplaceAllStringFunc(s, func(m string) string {
 		sm := secretAssign.FindStringSubmatch(m)
 		v := sm[3]

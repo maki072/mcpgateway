@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.9.1:
-`6b2f1b20457e32560411b5490f10cffbb7a18fdcdbe52177cedfc0c61d7b2c94`
+Expected SHA-256 for v0.9.2:
+`83f19dbaadaf7fc6395e0c7a65acf23c477146975c7f7bf4e2e33d8e541d9656`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,15 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.9.2
+- Security and reliability hardening of the gateway; **upgrade recommended**. Also copy the new `deploy/mcp-ro-shell` to every host that uses it: upgrading the gateway does not change it.
+- `login op=exec` with `mode=read` refuses commands that look like changes (`mode=write` with a reason runs them); dangerous `stdin` in write mode needs `allow_disruptive`, like the command itself.
+- `login kind=ssh` to an alias from `hosts` requires the host key to be in `known_hosts`, as `ssh op=exec` does.
+- Changing the gateway password signs out every MCP client: connect them again.
+- Secrets are masked in more forms (command-line options, URLs, hex and Base64 in device answers); text typed through `rd input` is logged only by its length.
+- A device that does not answer no longer holds up other logins. One tool call runs for at most 10 minutes; longer work goes to `background=true`.
+- The Windows programs are unchanged.
 
 ### v0.9.1 + mcpwin 0.4.0 + mcp016op 1.1.0
 - Web UI, computers: project chips with counts and «only online», the project is picked right in the row, columns sort on a click (ascending, descending, default order), a «version» column marks PCs older than the client the gateway serves; Enter in the search opens the first match.

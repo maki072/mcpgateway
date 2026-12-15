@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -117,9 +116,16 @@ func cleanEnv() []string {
 	return env
 }
 
-func (a *App) hostLock(name string) *sync.Mutex {
-	m, _ := a.hostLocks.LoadOrStore(name, &sync.Mutex{})
-	return m.(*sync.Mutex)
+// lockHost serialises writes to a host; a caller that has gone away stops waiting and never runs its command.
+func (a *App) lockHost(ctx context.Context, name string) (func(), error) {
+	v, _ := a.hostLocks.LoadOrStore(name, make(chan struct{}, 1))
+	c := v.(chan struct{})
+	select {
+	case c <- struct{}{}:
+		return func() { <-c }, nil
+	case <-ctx.Done():
+		return nil, errors.New("not run: another write to this host is still going on")
+	}
 }
 
 type execArgs struct {
@@ -279,7 +285,7 @@ func (a *App) precheck(x execArgs) error {
 		if strings.TrimSpace(c) == "" || len(c) > 8192 || strings.ContainsRune(c, 0) {
 			return errors.New("command empty, too long or contains NUL")
 		}
-		if x.Mode == "write" && disruptive.MatchString(c) && !x.AllowDisruptiv {
+		if x.Mode == "write" && disruptive.MatchString(c+"\n"+x.Stdin) && !x.AllowDisruptiv {
 			return fmt.Errorf("command looks disruptive (service/network/user/firewall/storage change): %q; repeat with allow_disruptive=true only if the backup and rollback plan are in place", clip(c, 120))
 		}
 		if x.Mode != "write" {
@@ -375,12 +381,14 @@ func (a *App) sshExecOne(ctx context.Context, x execArgs) (string, error) {
 		if err := checkWrite(x.Reason, x.BackupNote); err != nil {
 			return "", err
 		}
-		if disruptive.MatchString(x.Command) && !x.AllowDisruptiv {
+		if disruptive.MatchString(x.Command+"\n"+x.Stdin) && !x.AllowDisruptiv {
 			return "", errors.New("command looks disruptive (service/network/user/firewall/storage change); repeat with allow_disruptive=true only if the backup and rollback plan are in place")
 		}
-		l := a.hostLock(x.Host)
-		l.Lock()
-		defer l.Unlock()
+		unlock, err := a.lockHost(ctx, x.Host)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
 	}
 	var filters []lineFilter
 	remoteCmd := x.Command
@@ -406,7 +414,7 @@ func (a *App) sshExecOne(ctx context.Context, x execArgs) (string, error) {
 	if h.OS == "windows" && write {
 		args = append(args, "-o", winAgentEnv(x))
 	}
-	args = append(args, "-p", strconv.Itoa(h.Port), user+"@"+h.Addr, remoteCmd)
+	args = append(args, "-p", strconv.Itoa(h.Port), user+"@"+h.Addr, "--", remoteCmd)
 	cmd := exec.CommandContext(cctx, a.cfg.SSHBin, args...)
 	cmd.Env = cleanEnv()
 	var so, se limitedBuf
@@ -492,9 +500,11 @@ func (a *App) scp(ctx context.Context, x xferArgs, upload bool) (string, error) 
 		if _, err := os.Stat(local); err != nil {
 			return "", errors.New("tmp_path does not exist (write the file to the tmp root first)")
 		}
-		l := a.hostLock(x.Host)
-		l.Lock()
-		defer l.Unlock()
+		unlock, err := a.lockHost(ctx, x.Host)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
 	} else {
 		rel, _ := cleanRel(x.TmpPath)
 		r, _ := a.fsys.root("tmp")

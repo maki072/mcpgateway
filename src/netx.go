@@ -40,8 +40,17 @@ func (a *App) selfIPs() map[string]bool {
 	return m
 }
 
+// notPublic: special-purpose ranges that Go counts as global unicast (shared, test, reserved, IPv4 inside IPv6).
+var notPublic = func() []*net.IPNet {
+	n, err := parseCIDRs([]string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"})
+	if err != nil {
+		panic(err)
+	}
+	return n
+}()
+
 func isPublic(ip net.IP) bool {
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !inNets(ip, notPublic)
 }
 
 // checkDest decides whether the gateway may connect to ip:port over network ("tcp"/"udp").
@@ -176,6 +185,14 @@ func (a *App) netHTTP(ctx context.Context, x httpArgs) (string, error) {
 		hops++
 		if !x.FollowRedirects || hops > 5 {
 			return http.ErrUseLastResponse
+		}
+		if req.URL.Host != via[0].URL.Host { // another host gets neither the caller's headers nor a write
+			if write {
+				return http.ErrUseLastResponse
+			}
+			for k := range x.Headers {
+				req.Header.Del(k)
+			}
 		}
 		return nil
 	}
