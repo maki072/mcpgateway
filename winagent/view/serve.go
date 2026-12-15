@@ -319,7 +319,7 @@ func (s *session) tryDirect(o directOffer) {
 		old.Close()
 	}
 	s.keyReq.Store(true)
-	logf("info", "прямое соединение с оператором (%s)", addr)
+	logf("info", "прямое соединение с оператором") // the address stays out of the log: it is on the PC, and in the quiet build it is operator infrastructure
 	s.out.hi(jsonMsg(mInfo, map[string]any{"direct": addr, "status": "прямое соединение"}))
 	go func() {
 		s.read(c, true)

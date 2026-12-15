@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"net"
@@ -379,4 +380,18 @@ func FuzzTrailer(f *testing.F) {
 		}
 		_, _ = embeddedModule(p)
 	})
+}
+
+// the example configs in deploy/ are what people copy: they must be valid JSON
+func TestDeployExamplesAreJSON(t *testing.T) {
+	for _, f := range []string{"mcpwin.config.example.json", "config.example.json"} {
+		b, err := os.ReadFile(filepath.Join("..", "deploy", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v map[string]any
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
 }

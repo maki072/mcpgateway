@@ -8,6 +8,7 @@ package main
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,8 +26,18 @@ type upnpMap struct {
 	local    string
 	port     int
 	ext      string
+	mapped   bool // AddPortMapping succeeded and the mapping is not removed yet
+	closed   bool
 	stop     chan struct{}
 	stopOnce sync.Once
+}
+
+func newUpnp() *upnpMap { return &upnpMap{stop: make(chan struct{})} }
+
+// client never follows redirects: the router's answer must come from the address it was asked at.
+func upnpClient() *http.Client {
+	return &http.Client{Timeout: 4 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func (u *upnpMap) external() string {
@@ -36,7 +47,6 @@ func (u *upnpMap) external() string {
 }
 
 func (u *upnpMap) open(port int) {
-	u.stop = make(chan struct{})
 	loc, local, err := ssdp()
 	if err != nil {
 		return
@@ -52,10 +62,18 @@ func (u *upnpMap) open(port int) {
 		if err := u.soap("AddPortMapping", fmt.Sprintf("<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>TCP</NewProtocol>"+
 			"<NewInternalPort>%d</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"+
 			"<NewPortMappingDescription>mcp016 operator</NewPortMappingDescription><NewLeaseDuration>3600</NewLeaseDuration>", port, port, local), nil); err == nil {
+			u.mu.Lock()
+			closed := u.closed
+			u.mapped = !closed
+			u.mu.Unlock()
+			if closed { // close() ran while the request was in flight: undo it here
+				u.deleteMapping(port)
+				return
+			}
 			var ip struct {
 				IP string `xml:"Body>GetExternalIPAddressResponse>NewExternalIPAddress"`
 			}
-			if u.soap("GetExternalIPAddress", "", &ip) == nil && net.ParseIP(ip.IP) != nil && !net.ParseIP(ip.IP).IsPrivate() {
+			if u.soap("GetExternalIPAddress", "", &ip) == nil && publicIP(net.ParseIP(ip.IP)) {
 				u.mu.Lock()
 				u.ext = net.JoinHostPort(ip.IP, fmt.Sprint(port))
 				u.mu.Unlock()
@@ -69,17 +87,33 @@ func (u *upnpMap) open(port int) {
 	}
 }
 
+// publicIP: a routable address; private and carrier-grade NAT (100.64.0.0/10) ones are not reachable from outside.
+func publicIP(ip net.IP) bool {
+	if ip == nil || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64 {
+		return false
+	}
+	return true
+}
+
+func (u *upnpMap) deleteMapping(port int) {
+	_ = u.soap("DeletePortMapping", fmt.Sprintf("<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>TCP</NewProtocol>", port), nil)
+}
+
 func (u *upnpMap) close() {
 	u.stopOnce.Do(func() {
 		if u.stop != nil {
 			close(u.stop)
 		}
 		u.mu.Lock()
-		on := u.ctrl != "" && u.ext != ""
-		port := u.port
+		u.closed = true
+		on, port := u.mapped, u.port
+		u.mapped = false
 		u.mu.Unlock()
-		if on {
-			_ = u.soap("DeletePortMapping", fmt.Sprintf("<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>TCP</NewProtocol>", port), nil)
+		if on { // removed whether or not the outside address was ever learned
+			u.deleteMapping(port)
 		}
 	})
 }
@@ -93,8 +127,7 @@ func (u *upnpMap) soap(action, args string, out any) error {
 	req, _ := http.NewRequest("POST", ctrl, strings.NewReader(body))
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
 	req.Header.Set("SOAPAction", `"`+svc+"#"+action+`"`)
-	c := &http.Client{Timeout: 4 * time.Second}
-	r, err := c.Do(req)
+	r, err := upnpClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -107,6 +140,17 @@ func (u *upnpMap) soap(action, args string, out any) error {
 		return xml.Unmarshal(b, out)
 	}
 	return nil
+}
+
+// sameHost: the description URL must point at the very device that answered, on a private network
+// (anything else lets a stray device on the LAN make this PC talk to hosts of its choosing).
+func sameHost(u string, ip net.IP) bool {
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "http" {
+		return false
+	}
+	h := net.ParseIP(p.Hostname())
+	return h != nil && ip != nil && h.Equal(ip) && (h.IsPrivate() || h.IsLinkLocalUnicast())
 }
 
 // ssdp finds the router's description URL and the local address that reaches it.
@@ -128,9 +172,13 @@ func ssdp() (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
+		ua, _ := from.(*net.UDPAddr)
 		for _, l := range strings.Split(string(b[:n]), "\r\n") {
 			if k, v, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "location") {
 				loc := strings.TrimSpace(v)
+				if ua == nil || !sameHost(loc, ua.IP) {
+					continue
+				}
 				// the local address on the router's side
 				uc, err := net.Dial("udp4", from.String())
 				if err != nil {
@@ -145,8 +193,7 @@ func ssdp() (string, string, error) {
 }
 
 func igdControl(loc string) (string, string, error) {
-	c := &http.Client{Timeout: 4 * time.Second}
-	r, err := c.Get(loc)
+	r, err := upnpClient().Get(loc)
 	if err != nil {
 		return "", "", err
 	}
@@ -179,6 +226,9 @@ func igdControl(loc string) (string, string, error) {
 	cu, err := bu.Parse(s.Ctrl)
 	if err != nil {
 		return "", "", err
+	}
+	if cu.Host != bu.Host || (cu.Scheme != "http" && cu.Scheme != "https") {
+		return "", "", errors.New("control URL is on another host")
 	}
 	return cu.String(), s.Type, nil
 }

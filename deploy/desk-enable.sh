@@ -5,14 +5,20 @@
 # Keeps backups and rolls back if the new gateway does not come up.
 set -euo pipefail
 cd "$(dirname "$0")"
-CONF=/etc/mcpgw/config.json
-KEYS=/etc/mcpgw/keys
-SHARE=/usr/local/share/mcpgw
+CONF=${CONF:-/etc/mcpgw/config.json}
+KEYS=${KEYS:-/etc/mcpgw/keys}
+SHARE=${SHARE:-/usr/local/share/mcpgw}
+BIN=${BIN:-/usr/local/bin/mcpgw}
 ts=$(date +%Y%m%d-%H%M%S)
 
 [ -f mcpgw-linux-amd64 ] && [ -f mcpwin-windows-amd64.exe ] || { echo "binaries missing"; exit 1; }
-cp -a /usr/local/bin/mcpgw /usr/local/bin/mcpgw.bak-$ts
+# the files must be the ones that were built: check them against SHA256SUMS when it sits next to them
+if [ -f SHA256SUMS ]; then sha256sum -c --ignore-missing SHA256SUMS || { echo "checksum mismatch"; exit 1; }; fi
+cp -a $BIN $BIN.bak-$ts
 cp -a $CONF $CONF.bak-$ts
+# the exe files are served and pushed to PCs by the gateway: a rollback has to put them back too
+bk=/root/desk-enable-$ts; mkdir -p "$bk"
+for f in $SHARE/*.exe; do [ -f "$f" ] && cp -a "$f" "$bk"/; done
 
 install -d -m 0755 $SHARE
 install -m 0644 mcpwin-windows-amd64.exe $SHARE/mcpwin-windows-amd64.exe
@@ -39,16 +45,16 @@ for kv in view_binary:mcp016view-windows-amd64.exe op_binary:mcp016op-windows-am
 done
 
 # v0.3.2+: the web UI changes the passphrase in place, so auth.json (only) must be writable for the service
-UNIT=/etc/systemd/system/mcpgw.service
+UNIT=${UNIT:-/etc/systemd/system/mcpgw.service}
 if [ -f $UNIT ] && ! grep -q 'ReadWritePaths=/etc/mcpgw/auth.json' $UNIT; then
   cp -a $UNIT /root/mcpgw.service.bak-$ts
   sed -i 's|^ReadOnlyPaths=/etc/mcpgw$|ReadWritePaths=/etc/mcpgw/auth.json\nReadOnlyPaths=/etc/mcpgw|' $UNIT
   systemctl daemon-reload
 fi
 
-install -m 0755 mcpgw-linux-amd64 /usr/local/bin/mcpgw
+install -m 0755 mcpgw-linux-amd64 $BIN
 systemctl restart mcpgw
-port=$(grep -o '"listen": *"[^"]*"' $CONF | grep -o '[0-9]*"$' | tr -d '"')
+port=$(grep -o '"listen": *"[^"]*"' $CONF | grep -o '[0-9]*"$' | tr -d '"') || true # no "listen" key: the default port
 ok=
 for i in $(seq 1 15); do
   sleep 1
@@ -56,8 +62,11 @@ for i in $(seq 1 15); do
 done
 if [ -z "$ok" ]; then
   echo "new gateway did not come up, rolling back"; journalctl -u mcpgw -n 30 --no-pager || true
-  cp -a /usr/local/bin/mcpgw.bak-$ts /usr/local/bin/mcpgw; cp -a $CONF.bak-$ts $CONF
+  # install unlinks the target first: cp onto a running binary fails with "Text file busy"
+  install -m 0755 $BIN.bak-$ts $BIN; cp -a $CONF.bak-$ts $CONF
+  for f in "$bk"/*.exe; do [ -f "$f" ] && install -m 0644 "$f" $SHARE/; done
+  if [ -f /root/mcpgw.service.bak-$ts ]; then cp -a /root/mcpgw.service.bak-$ts $UNIT; systemctl daemon-reload; fi
   systemctl restart mcpgw; exit 1
 fi
 echo "OK: remote help is on"
-echo "backups: /usr/local/bin/mcpgw.bak-$ts $CONF.bak-$ts"
+echo "backups: $BIN.bak-$ts $CONF.bak-$ts $bk (the previous exe files)"

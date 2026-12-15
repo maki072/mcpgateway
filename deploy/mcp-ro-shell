@@ -34,14 +34,16 @@ check_first() {
   local -a w=($1)
   local c="${w[0]:-}" s="${w[1]:-}"
   case "$c" in
-    ls|cat|head|tail|grep|egrep|stat|du|df|free|uptime|uname|whoami|id|lsblk|lscpu|lsmod|findmnt|ps|lsof|last|who|w|getent|wc|cut|sha256sum|md5sum|pveversion|lspci|lsusb|nproc|readlink|realpath|basename|dirname|ping) ;;
+    ls|cat|head|tail|grep|egrep|stat|du|df|free|uptime|uname|whoami|id|lsblk|lscpu|lsmod|findmnt|ps|lsof|last|who|w|getent|wc|cut|sha256sum|md5sum|pveversion|lspci|lsusb|nproc|readlink|realpath|basename|dirname) ;;
     sort|uniq) check_filter "$1" 1 ;;
     hostname) for x in "${w[@]:1}"; do is_in "$x" -f -i -I -s -d -A --fqdn --short --domain || deny "hostname $x"; done ;;
     date) for x in "${w[@]:1}"; do case "$x" in -u|-d|--date*|-R|-I*|+*) ;; *) deny "date $x";; esac; done ;;
     dmesg) for x in "${w[@]:1}"; do case "$x" in --level=*|--facility=*|--ctime) ;; --*|-*[cCnDE]*) deny "dmesg $x";; esac; done ;;
     mount|env|printenv|ifconfig) [ "${#w[@]}" -eq 1 ] || { [ "$c" = ifconfig ] && [ "$s" = -a ] && [ "${#w[@]}" -eq 2 ]; } || deny "$c takes no arguments" ;;
     ss) for x in "${w[@]:1}"; do case "$x" in --*|-*[KD]*) deny "ss $x";; esac; done ;;
-    sensors) ;;
+    sensors) for x in "${w[@]:1}"; do case "$x" in --*|-*s*) deny "sensors $x";; esac; done ;; # -s / --set applies the config's set statements
+    ping) for x in "${w[@]:1}"; do case "$x" in --*|-*[flAi]*) deny "ping $x";; esac; done # no flood, preload, adaptive or fast interval
+        [[ " $1 " == *" -c "* ]] || deny "ping needs -c" ;;
     smartctl) for x in "${w[@]:1}"; do case "$x" in -[stXCoS]*|--[toa]*|--ca*|--s[aem]*) deny "smartctl $x";; esac; done ;;
     tree) for x in "${w[@]:1}"; do case "$x" in --o*) deny "tree $x";; --*) ;; -*o*) deny "tree $x";; esac; done ;;
     find) for x in "${w[@]}"; do case "$x" in -exec|-execdir|-ok|-okdir|-delete|-fprint*|-fls) deny "find $x";; esac; done ;;

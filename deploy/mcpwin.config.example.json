@@ -8,7 +8,7 @@
   "backup_max_file_mb": 256,
   "backup_max_tree_mb": 512,
   "backup_max_tree_files": 5000,
-  "protected_paths": ["D:\Bases"],
+  "protected_paths": ["D:\\Bases"],
   "ro_extra_commands": [],
   "min_shutdown_delay_sec": 30
 }

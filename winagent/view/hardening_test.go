@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -50,5 +51,18 @@ func TestPutKeepsForeignPart(t *testing.T) {
 	fs.closeAll()
 	if b, _ := os.ReadFile(p + ".part"); string(b) != "user data" {
 		t.Error("a user's file with the .part name was destroyed")
+	}
+}
+
+// the operator's address (UPnP outside address, VPN address) must not reach the log shown on the PC
+func TestDirectLogHasNoAddress(t *testing.T) {
+	b, err := os.ReadFile("serve.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.Contains(l, "logf(") && strings.Contains(l, "прямое соединение") && strings.Contains(l, "%") {
+			t.Errorf("direct-connection log line carries a value: %s", strings.TrimSpace(l))
+		}
 	}
 }

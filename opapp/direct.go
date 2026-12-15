@@ -93,7 +93,7 @@ func (d *directSrv) start() error {
 		}
 		d.wsPort = d.ws.Addr().(*net.TCPAddr).Port
 		go http.Serve(d.ws, http.HandlerFunc(d.serveWS))
-		d.upnp = &upnpMap{}
+		d.upnp = newUpnp()
 		go d.upnp.open(d.port)
 	})
 	return d.err
@@ -105,15 +105,33 @@ func (d *directSrv) close() {
 	}
 }
 
+// maxPending caps the handshakes in progress at once.
+const maxPending = 16
+
 func (d *directSrv) accept() {
+	sem := make(chan struct{}, maxPending)
 	for {
 		raw, err := d.ln.Accept()
 		if err != nil {
 			return
 		}
+		d.mu.Lock()
+		idle := len(d.waiting) == 0
+		d.mu.Unlock()
+		if idle { // nobody expects the module: no handshake for strangers
+			raw.Close()
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			raw.Close()
+			continue
+		}
 		go func() {
+			defer func() { <-sem }()
 			c := tls.Server(raw, d.cfg)
-			_ = c.SetDeadline(time.Now().Add(8 * time.Second))
+			_ = c.SetDeadline(time.Now().Add(4 * time.Second))
 			line, err := readLine(c)
 			tok, ok := strings.CutPrefix(line, "MCPVIEWD ")
 			d.mu.Lock()
@@ -159,7 +177,7 @@ func (d *directSrv) candidates() []string {
 	}
 	ifs, _ := net.Interfaces()
 	for _, i := range ifs {
-		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || virtualAdapter(i.Name) {
 			continue
 		}
 		as, _ := i.Addrs()
@@ -236,6 +254,13 @@ func (d *directSrv) serveWS(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		delete(d.waiting, tok)
 		d.mu.Unlock()
+		go func() { // a module that connected at the last moment
+			select {
+			case c := <-ch:
+				c.Close()
+			case <-time.After(time.Second):
+			}
+		}()
 		return
 	}
 	defer c.Close()
@@ -263,4 +288,16 @@ func (d *directSrv) serveWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// virtualAdapter: host-only switches of hypervisors and containers are of no use to a remote PC and would
+// only tell it about this machine's insides (they also crowd real addresses out of the capped list).
+func virtualAdapter(name string) bool {
+	n := strings.ToLower(name)
+	for _, s := range []string{"vethernet", "vmware", "virtualbox", "docker", "hyper-v", "wsl", "bluetooth"} {
+		if strings.Contains(n, s) {
+			return true
+		}
+	}
+	return false
 }

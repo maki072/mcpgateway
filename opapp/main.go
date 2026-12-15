@@ -16,11 +16,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jchv/go-webview2"
 )
 
-const version = "1.1.0"
+const version = "1.1.1"
 
 var (
 	base string // https://gateway (no trailing slash)
@@ -76,7 +77,11 @@ func trailerURL() string {
 // origin turns "https://host/ui/" into "https://host".
 func origin(u string) string {
 	p, err := url.Parse(strings.TrimSpace(u))
-	if err != nil || (p.Scheme != "https" && p.Scheme != "http") || p.Host == "" {
+	if err != nil || p.Host == "" {
+		return ""
+	}
+	// the gateway carries the operator's login: https only (plain http just for a gateway on this PC)
+	if p.Scheme != "https" && !(p.Scheme == "http" && (p.Hostname() == "localhost" || p.Hostname() == "127.0.0.1")) {
 		return ""
 	}
 	return p.Scheme + "://" + p.Host
@@ -126,7 +131,9 @@ func main() {
 	}
 	wv = webview2.NewWithOptions(webview2.WebViewOptions{
 		AutoFocus: true,
-		DataPath:  filepath.Join(dataDir(), "webview"),
+		// the bound functions answer to the gateway's pages (and to the address form) only
+		MessageSourceOK: func(uri string) bool { return pageAllowed(uri, base) },
+		DataPath:        filepath.Join(dataDir(), "webview"),
 		WindowOptions: webview2.WindowOptions{
 			Title: title, Width: uint(w), Height: uint(h), Center: true,
 		},
@@ -157,7 +164,17 @@ func main() {
 		if err != nil {
 			return err
 		}
-		return exec.Command(exe, "-url", base+path).Start()
+		if kids.Add(1) > maxKids {
+			kids.Add(-1)
+			return fmt.Errorf("too many windows")
+		}
+		cmd := exec.Command(exe, "-url", base+path)
+		if err := cmd.Start(); err != nil {
+			kids.Add(-1)
+			return err
+		}
+		go func() { _ = cmd.Wait(); kids.Add(-1) }()
+		return nil
 	})
 	_ = wv.Bind("opNotify", func(title, text string) {
 		notify(hwnd, title, text)
@@ -193,3 +210,16 @@ func main() {
 	wv.Run()
 }
 
+// maxKids caps the windows one process may open for its page (a page must not be able to fork-bomb the PC).
+const maxKids = 6
+
+var kids atomic.Int32
+
+// pageAllowed: a page may call the bound functions when it is served by the gateway; the address form
+// (SetHtml, "about:blank") only while no gateway is known yet.
+func pageAllowed(uri, gateway string) bool {
+	if gateway == "" {
+		return uri == "about:blank"
+	}
+	return origin(uri) == gateway
+}

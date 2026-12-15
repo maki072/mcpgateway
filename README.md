@@ -177,6 +177,15 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 
 ## Changelog
 
+### mcp016op 1.1.1 + mcp016view 1.0.6 (gateway 0.9.4 and mcpwin 0.4.1 unchanged)
+- Operator app: the functions the page can call (notices, new windows, the address form, the direct connection) answer only to pages of the gateway; a page of another address that the window is sent to gets nothing. This needs a patched copy of go-webview2 in `opapp/third_party/go-webview2` (see `LOCAL_PATCH.md` there). The gateway address must be `https://` (`http://` only for localhost); one page can open at most 6 windows.
+- Direct connection: the port answers only while an offer is waiting and holds at most 16 handshakes at a time; a connection that arrives just after the page gave up is closed; host-only adapters (Hyper-V, VMware, Docker, WSL) are not offered to the PC.
+- UPnP: the router's description and control address must be that of the device that answered on the local network, redirects are not followed, carrier-grade NAT addresses are not taken for outside ones; the port mapping is removed on exit in every case.
+- Screen module: the operator's address no longer appears in the log shown on the PC (normal and hidden version).
+- `deploy/desk-enable.sh`: a failed start now restores the old gateway (also while it is running), the config, the unit file and the exe files; checks `SHA256SUMS` when it is next to the files; `test-desk-enable.sh` tests the rollback. `mcpgw-renew-cert` checks that key and certificate match and keeps the previous pair; refuses a `cloudflare.env` that is not `600 root`. `install-lxc.sh` checks `lego.xz` against `LEGO_SHA256`.
+- `deploy/mcpwin.config.example.json` is valid JSON now. `nftables.conf` lets IPv6 neighbour discovery through and limits new connections per address; `mcpgw.service` has seven more sandbox options.
+- `mcp-ro-shell`: `sensors -s` and `ping` without `-c` or with flood options are refused.
+
 ### v0.9.4 + mcpwin 0.4.1 + mcp016view 1.0.5
 - Security and reliability hardening of the Windows agent; **update recommended** on servers with `mcpwin` and on PCs with mcp016desk (normal and hidden).
 - Read mode: some commands that can change the system passed the check of the read-only key; they are refused now. Writing to `$PSDefaultParameterValues`, `ForEach-Object` without a script block and `.psbase`/`.psadapted` are not accepted, and `.Replace()` works on text only.

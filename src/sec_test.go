@@ -58,6 +58,7 @@ func TestSecROShell(t *testing.T) {
 		"tree -ao /tmp/a", "file -C -m /tmp/a", "dmesg -Tc", "ss -tK", "smartctl -soff /dev/sda",
 		"ip -4 netns exec x id", "ip l s eth0 down", "ip a a 10.0.0.1/24 dev eth0",
 		"iptables -n --flush", "iptables -nF", "docker network connect --alias ps a b", "journalctl --rot", "reboot",
+		"sensors -s", "sensors --set", "ping -f 10.0.0.1", "ping -c 3 -i 0.01 10.0.0.1", "ping -c 3 -l 100 10.0.0.1", "ping 10.0.0.1",
 	} {
 		if allowed(c) {
 			t.Errorf("allowed: %q", c)
@@ -67,6 +68,7 @@ func TestSecROShell(t *testing.T) {
 		"ps aux | sort -rnk 3 | head -5", "cat /etc/hosts | uniq -c", "ip a", "ip -br addr show", "ip route", "ip -4 route get 8.8.8.8",
 		"dmesg -T", "ss -tlnp", "smartctl -a /dev/sda", "journalctl -u nginx -n 50 --no-pager", "docker ps -a", "docker logs --tail 50 web",
 		"iptables -L -n -v", "df -h", "tree -L 2 /etc", "systemctl status nginx", "file /bin/ls", "dpkg --audit",
+		"sensors", "sensors -u", "ping -c 3 10.0.0.1", "ping -c 3 -W 2 host",
 	} {
 		if !allowed(c) {
 			t.Errorf("denied: %q", c)

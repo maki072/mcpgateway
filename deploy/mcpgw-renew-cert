@@ -1,13 +1,23 @@
 #!/bin/bash
 # Issue or renew the Let's Encrypt certificate via Cloudflare DNS-01 and install it for mcpgw.
 set -euo pipefail
-. /etc/mcpgw/cloudflare.env   # CLOUDFLARE_DNS_API_TOKEN=..., ACME_EMAIL=...
+ENVF=/etc/mcpgw/cloudflare.env
+# the DNS token can edit the zone: nobody but root may read it (the gateway user is in the group of /etc/mcpgw)
+[ "$(stat -c '%a %U' "$ENVF")" = "600 root" ] || { echo "$ENVF must be mode 600, owner root" >&2; exit 1; }
+. "$ENVF"   # CLOUDFLARE_DNS_API_TOKEN=..., ACME_EMAIL=...
 export CLOUDFLARE_DNS_API_TOKEN
 D=mcp.example.com
 L="lego --accept-tos --email $ACME_EMAIL --path /etc/mcpgw/lego --dns cloudflare --dns.propagation-wait 60s --dns.resolvers 192.168.1.1:53 --domains $D"
 if [ -f /etc/mcpgw/lego/certificates/$D.crt ]; then $L renew --days 30; else $L run; fi
-install -m 0644 -o root -g mcpgw /etc/mcpgw/lego/certificates/$D.crt /etc/mcpgw/tls/fullchain.pem.new
-install -m 0640 -o root -g mcpgw /etc/mcpgw/lego/certificates/$D.key /etc/mcpgw/tls/privkey.pem.new
-mv /etc/mcpgw/tls/privkey.pem.new /etc/mcpgw/tls/privkey.pem
-mv /etc/mcpgw/tls/fullchain.pem.new /etc/mcpgw/tls/fullchain.pem
+c=/etc/mcpgw/tls/fullchain.pem; k=/etc/mcpgw/tls/privkey.pem
+install -m 0644 -o root -g mcpgw /etc/mcpgw/lego/certificates/$D.crt $c.new
+install -m 0640 -o root -g mcpgw /etc/mcpgw/lego/certificates/$D.key $k.new
+# the pair must match before it replaces the live one: a mismatch left on disk would stop TLS at the next restart
+if [ "$(openssl x509 -noout -pubkey -in $c.new)" != "$(openssl pkey -pubout -in $k.new)" ]; then
+  rm -f $c.new $k.new; echo "certificate and key do not match; nothing installed" >&2; exit 1
+fi
+[ -f $c ] && cp -p $c $c.prev   # the previous pair, for a manual rollback
+[ -f $k ] && cp -p $k $k.prev
+mv $k.new $k
+mv $c.new $c
 echo "certificate installed"

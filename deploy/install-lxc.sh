@@ -15,7 +15,12 @@ install -d -o mcpgw -g mcpgw -m 0700 /etc/mcpgw/keys
 install -d -o mcpgw -g mcpgw -m 0750 /srv/mcp /srv/mcp/kb /srv/mcp/tmp /var/lib/mcpgw /var/log/mcpgw
 
 install -m 0755 mcpgw /usr/local/bin/mcpgw
-[ -f lego.xz ] && xz -dc lego.xz > /usr/local/bin/lego && chmod 0755 /usr/local/bin/lego
+if [ -f lego.xz ]; then
+  # LEGO_SHA256: the checksum published for the release this file was taken from; the binary runs as root
+  [ -n "${LEGO_SHA256:-}" ] || { echo "set LEGO_SHA256 to the checksum of lego.xz" >&2; exit 1; }
+  echo "$LEGO_SHA256  lego.xz" | sha256sum -c -
+  xz -dc lego.xz > /usr/local/bin/lego && chmod 0755 /usr/local/bin/lego
+fi
 install -m 0755 mcpgw-renew-cert /usr/local/sbin/mcpgw-renew-cert
 install -m 0644 mcpgw.service mcpgw-renew.service mcpgw-renew.timer /etc/systemd/system/
 [ -f /etc/mcpgw/config.json ] || install -m 0640 -o root -g mcpgw config.json /etc/mcpgw/config.json
