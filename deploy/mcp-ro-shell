@@ -71,7 +71,7 @@ check_first() {
         for x in "${w[@]:1}"; do case "$x" in --line-numbers) ;; --*|-*[FXADIRPZNE]*) deny "iptables $x";; esac; done ;;
     apt|apt-get|apt-cache) [ "$c" = apt-cache ] || [ "$s" = list ] || deny "$c $s"
         for x in "${w[@]:1}"; do case "$x" in -o*|-c*|--o*|--c*) deny "$c $x";; esac; done ;;
-    dpkg|dpkg-query) is_in "$s" -l -L -s -S -p -W --list --listfiles --status --search --print-architecture || deny "$c $s" ;;
+    dpkg|dpkg-query) is_in "$s" -l -L -s -S -p -W --list --listfiles --status --search --print-architecture --audit -C || deny "$c $s" ;;
     file) for x in "${w[@]:1}"; do case "$x" in --mime*|--brief) ;; --*|-*C*) deny "file $x";; esac; done ;;
     crontab) [ "$s" = -l ] || deny "crontab $s" ;;
     *) deny "command not in allow-list: ${c:-empty}" ;;

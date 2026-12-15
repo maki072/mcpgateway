@@ -66,7 +66,7 @@ func TestSecROShell(t *testing.T) {
 	for _, c := range []string{
 		"ps aux | sort -rnk 3 | head -5", "cat /etc/hosts | uniq -c", "ip a", "ip -br addr show", "ip route", "ip -4 route get 8.8.8.8",
 		"dmesg -T", "ss -tlnp", "smartctl -a /dev/sda", "journalctl -u nginx -n 50 --no-pager", "docker ps -a", "docker logs --tail 50 web",
-		"iptables -L -n -v", "df -h", "tree -L 2 /etc", "systemctl status nginx", "file /bin/ls",
+		"iptables -L -n -v", "df -h", "tree -L 2 /etc", "systemctl status nginx", "file /bin/ls", "dpkg --audit",
 	} {
 		if !allowed(c) {
 			t.Errorf("denied: %q", c)
