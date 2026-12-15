@@ -1,6 +1,6 @@
 # mcpgateway — инструкции для Claude
 
-Два Go-модуля: `src/` — шлюз `mcpgw` (Linux), `winagent/` — `mcpwin` (Windows: агент для серверов и клиент удалённой помощи mcp016desk). Подробности — в README.md.
+Три Go-модуля: `src/` — шлюз `mcpgw` (Linux), `winagent/` — `mcpwin` (Windows: агент для серверов и клиент удалённой помощи mcp016desk) и модуль экрана `mcp016view` (`winagent/view/`), `opapp/` — приложение оператора `mcp016op` (Windows). Подробности — в README.md.
 
 ## Две версии клиента mcp016desk — всегда обе
 

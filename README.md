@@ -2,7 +2,7 @@
 
 A self-hosted [MCP](https://modelcontextprotocol.io) gateway for managing a home lab and a few remote servers from an AI assistant. One static Go binary, one SQLite file, no external services.
 
-The gateway gives the assistant five tools, a searchable knowledge base about your infrastructure, and a guarded way to run commands over SSH.
+The gateway gives the assistant seven tools (`kb`, `fs`, `ssh`, `net`, `rd`, `login`, `status`), a searchable knowledge base about your infrastructure, and a guarded way to run commands over SSH.
 
 ## Features
 
@@ -12,7 +12,7 @@ The gateway gives the assistant five tools, a searchable knowledge base about yo
   - `write` – requires a reason and a backup note, is checked for disruptive commands and is written to the audit log.
 
   Supports command batches, background jobs, and gateway-side `grep | head | tail | wc | sort | uniq` filtering to keep output small.
-- **Network (`net`)** – network-device commands (for example RouterOS `print`).
+- **Network (`net`)** – DNS lookups and TCP, HTTP and UDP requests from the gateway: any port on addresses in `net_allow_cidrs`, only TCP 80/443 on public addresses, never loopback, link-local or the gateway itself. Payloads, UDP and non-GET HTTP need `mode=write` with a reason and a backup note.
 - **Remote help (`rd`)** – an AnyDesk-style agent for Windows PCs: the user downloads one exe from the gateway page, gets a 5-digit ID, and the assistant reaches the PC through the gateway (commands, files, screenshots, mouse and keyboard). See [Remote help](#remote-help-for-windows-pcs-mcpdesk).
 - **Device logins (`login`)** – for a device that only takes a password. The assistant files a request (`op=request`), the user types the password on the gateway's web UI (tab «Входы», works from a phone), and the gateway signs in by itself; the assistant only gets the session id and works through `op=exec` (SSH) or `op=http` (web). Passwords stay in the gateway's memory for the session (default 30 min, at most 8 h), are never logged or returned and are masked in output; nothing is installed on the device.
   - SSH: password or keyboard-interactive, with a one-time code if the device asks (`otp`); one master connection carries all commands; `sudo` or `su` on demand (`elevate`, then `as_root`); a dropped connection is re-opened with the stored password (not after a one-time code). Host keys are trusted on first use (`devlogin_known_hosts` next to the state file).
@@ -37,7 +37,7 @@ The gateway gives the assistant five tools, a searchable knowledge base about yo
 
 ## Build
 
-Go 1.24, no CGO. The build is reproducible: the same sources and flags give a bit-identical binary.
+Go 1.24 for the gateway, Go 1.26 for the Windows modules (`winagent/`, `opapp/`), no CGO. The build is reproducible: the same sources and flags give a bit-identical binary.
 
 ```
 cd src
