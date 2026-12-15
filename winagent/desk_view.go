@@ -119,6 +119,7 @@ func (d *Desk) installModule(b []byte) (string, error) {
 	}
 	p := d.modulePath(sum)
 	if fileSHA(p) == sum {
+		d.modSHA = sum
 		return p, nil
 	}
 	tmp := p + ".tmp"
@@ -130,6 +131,7 @@ func (d *Desk) installModule(b []byte) (string, error) {
 		os.Remove(tmp)
 		return "", err
 	}
+	d.modSHA = sum
 	if es, err := os.ReadDir(dir); err == nil {
 		for _, e := range es {
 			if n := filepath.Join(dir, e.Name()); n != p && strings.HasPrefix(e.Name(), "mcp016view-") {
@@ -148,6 +150,9 @@ func (d *Desk) extractEmbedded() {
 	}
 	modMu.Lock()
 	defer modMu.Unlock()
+	if d.modSHA != "" { // the gateway was quicker, and its build is the current one
+		return
+	}
 	if _, err := d.installModule(b); err != nil {
 		d.addLog("warn", "модуль управления экраном не распакован: "+err.Error())
 	}
@@ -167,6 +172,7 @@ func (d *Desk) openModule(ctx context.Context, tok, sum string, size int) {
 	modMu.Lock()
 	defer modMu.Unlock()
 	if fileSHA(d.modulePath(sum)) == sum {
+		d.modSHA = sum
 		_, _ = ws.Write([]byte("HAVE\n"))
 		return
 	}
@@ -198,30 +204,31 @@ func (d *Desk) openModule(ctx context.Context, tok, sum string, size int) {
 	d.addLog("info", "модуль управления экраном установлен")
 }
 
-// newestModule is the module build in the module directory (there is one; the gateway keeps it current).
-func (d *Desk) newestModule() (string, error) {
-	es, err := os.ReadDir(d.moduleDir())
+// trustedModule returns the module whose full checksum came from the gateway (it names the module before every
+// session) or from this program's own body. The file stays open without write and delete sharing: until the
+// caller closes it, what was checked is what starts.
+func (d *Desk) trustedModule() (string, io.Closer, error) {
+	modMu.Lock()
+	defer modMu.Unlock()
+	if d.modSHA == "" {
+		return "", nil, errors.New("модуль управления экраном не загружен")
+	}
+	p := d.modulePath(d.modSHA)
+	u, err := windows.UTF16PtrFromString(p)
 	if err != nil {
-		return "", errors.New("модуль управления экраном не загружен")
+		return "", nil, err
 	}
-	var best string
-	var bt time.Time
-	for _, e := range es {
-		if !strings.HasPrefix(e.Name(), "mcp016view-") || !strings.HasSuffix(e.Name(), ".exe") {
-			continue
-		}
-		if i, err := e.Info(); err == nil && i.ModTime().After(bt) {
-			best, bt = filepath.Join(d.moduleDir(), e.Name()), i.ModTime()
-		}
+	h, err := windows.CreateFile(u, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return "", nil, errors.New("модуль управления экраном не загружен")
 	}
-	if best == "" {
-		return "", errors.New("модуль управления экраном не загружен")
+	f := os.NewFile(uintptr(h), p)
+	s := sha256.New()
+	if _, err := io.Copy(s, f); err != nil || hex.EncodeToString(s.Sum(nil)) != d.modSHA {
+		f.Close()
+		return "", nil, errors.New("модуль управления экраном повреждён")
 	}
-	// the name carries the start of its checksum: a file swapped behind our back is not run
-	if sum := fileSHA(best); !strings.Contains(filepath.Base(best), sum[:16]) {
-		return "", errors.New("модуль управления экраном повреждён")
-	}
-	return best, nil
+	return p, f, nil
 }
 
 // viewProc is a running module.
@@ -259,6 +266,10 @@ func (d *Desk) startModule(exe string, sid uint32) (*viewProc, error) {
 	return &viewProc{stdin: in, stdout: out, stderr: er, kill: func() { _ = cmd.Process.Kill() }, wait: func() { _ = cmd.Wait() }}, nil
 }
 
+// inheritMu: a child started with inheritable handles must not get the pipe ends of another one being started,
+// or that other module would never see the end of its input.
+var inheritMu sync.Mutex
+
 // startInSession starts exe in session sid with the service's (SYSTEM) token and pipes for stdio.
 func startInSession(exe string, args []string, sid uint32) (*viewProc, error) {
 	var cur, dup windows.Token
@@ -284,6 +295,8 @@ func startInSession(exe string, args []string, sid uint32) (*viewProc, error) {
 			}
 		}
 	}
+	inheritMu.Lock()
+	defer inheritMu.Unlock()
 	for i := range pipes {
 		if err := windows.CreatePipe(&pipes[i][0], &pipes[i][1], sa, 0); err != nil {
 			closeAll()
@@ -359,11 +372,6 @@ func (d *Desk) openView(ctx context.Context, tok string, ask bool, want uint32) 
 		refuse("доступ приостановлен пользователем")
 		return
 	}
-	exe, err := d.newestModule()
-	if err != nil {
-		refuse(err.Error())
-		return
-	}
 	if want == 0 {
 		want = d.sessWant.Load()
 	}
@@ -378,15 +386,24 @@ func (d *Desk) openView(ctx context.Context, tok string, ask bool, want uint32) 
 			return
 		}
 	}
+	exe, held, err := d.trustedModule()
+	if err != nil {
+		refuse(err.Error())
+		return
+	}
 	p, err := d.startModule(exe, sid)
+	held.Close() // the running image cannot be changed any more
 	if err != nil {
 		refuse("модуль не запустился: " + err.Error())
 		return
 	}
 	defer p.wait()
 	defer p.kill()
+	if !d.addStreams(ws) { // paused while the question was on the screen
+		refuse("доступ приостановлен пользователем")
+		return
+	}
 	d.mu.Lock()
-	d.streams[ws] = struct{}{}
 	d.st.Viewing++
 	d.mu.Unlock()
 	d.addLog("info", "оператор подключился к экрану")

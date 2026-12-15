@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -75,7 +76,11 @@ func cleanPath(p string) (string, error) {
 	if p == "" || !filepath.IsAbs(p) || strings.HasPrefix(p, `\\`) {
 		return "", errors.New("нужен полный путь на диске компьютера, например C:\\Users")
 	}
-	return filepath.Clean(p), nil
+	p = filepath.Clean(p)
+	if strings.EqualFold(filepath.Base(p), "host_ed25519") { // the agent's identity: off limits for commands too
+		return "", errors.New("это ключ самой программы, он недоступен")
+	}
+	return p, nil
 }
 
 func (fs *files) handle(p []byte) {
@@ -266,14 +271,19 @@ func (fs *files) put(r fsReq) {
 		fs.fail(r.ID, "put", errors.New("bad size"))
 		return
 	}
-	part := p + ".part"
-	f, err := os.Create(part)
+	// O_EXCL: a new file of our own, never a link or somebody's file that is already there
+	part := fmt.Sprintf("%s.%08x.part", p, rand.Uint32())
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		fs.fail(r.ID, "put", err)
 		return
 	}
 	u := &upload{f: f, path: p, part: part, size: r.Size, started: time.Now()}
 	fs.mu.Lock()
+	if old := fs.ups[r.ID]; old != nil { // the same id again: the first upload is abandoned
+		old.f.Close()
+		os.Remove(old.part)
+	}
 	fs.ups[r.ID] = u
 	fs.mu.Unlock()
 	logf("write", "оператор передаёт файл на компьютер: %s (%s)", p, sizeText(r.Size))
@@ -317,8 +327,7 @@ func (fs *files) finish(id uint32, u *upload) {
 	fs.mu.Unlock()
 	err := u.f.Close()
 	if err == nil {
-		_ = os.Remove(u.path)
-		err = os.Rename(u.part, u.path)
+		err = os.Rename(u.part, u.path) // replaces the old file in one step
 	}
 	if err != nil {
 		os.Remove(u.part)

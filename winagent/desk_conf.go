@@ -48,9 +48,13 @@ func parseDeskConf(b []byte) (*DeskConf, error) {
 	if err := json.Unmarshal(b, c); err != nil {
 		return nil, err
 	}
+	badURL := errors.New("bad gateway url")
+	if !c.Hide {
+		badURL = fmt.Errorf("bad gateway url %q", c.URL)
+	}
 	u, err := url.Parse(c.URL)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("bad gateway url %q", c.URL)
+		return nil, badURL
 	}
 	c.host, c.port = u.Hostname(), u.Port()
 	switch u.Scheme {
@@ -68,7 +72,7 @@ func parseDeskConf(b []byte) (*DeskConf, error) {
 			c.port = "80"
 		}
 	default:
-		return nil, fmt.Errorf("bad gateway url %q", c.URL)
+		return nil, badURL
 	}
 	if c.Hide {
 		c.Name = ""
@@ -244,8 +248,8 @@ func readSmall(p string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// withHide returns the program image with its configuration block rewritten to carry "hide": true.
-func withHide(b []byte) ([]byte, error) {
+// trailerOf returns the configuration block of a program image in memory.
+func trailerOf(b []byte) ([]byte, error) {
 	if len(b) < 12 || string(b[len(b)-8:]) != deskMagic {
 		return nil, errors.New("no configuration block")
 	}
@@ -253,8 +257,18 @@ func withHide(b []byte) ([]byte, error) {
 	if n <= 0 || n > deskMaxTrail || n > len(b)-12 {
 		return nil, errors.New("damaged configuration block")
 	}
+	return b[len(b)-12-n : len(b)-12], nil
+}
+
+// withHide returns the program image with its configuration block rewritten to carry "hide": true.
+func withHide(b []byte) ([]byte, error) {
+	old, err := trailerOf(b)
+	if err != nil {
+		return nil, err
+	}
+	n := len(old)
 	m := map[string]any{}
-	if err := json.Unmarshal(b[len(b)-12-n:len(b)-12], &m); err != nil {
+	if err := json.Unmarshal(old, &m); err != nil {
 		return nil, err
 	}
 	m["hide"] = true

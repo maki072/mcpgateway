@@ -141,7 +141,7 @@ type session struct {
 	frames   int
 	codecs   []string
 	failed   map[string]bool
-	lastIn   time.Time
+	lastIn   atomic.Int64 // unix ms; two transports may deliver input at once
 	clipLast string
 }
 
@@ -204,10 +204,10 @@ func (s *session) read(r io.Reader, direct bool) {
 			if s.settings().ViewOnly {
 				continue
 			}
-			if time.Since(s.lastIn) > 2*time.Minute {
+			now := time.Now().UnixMilli()
+			if now-s.lastIn.Swap(now) > 120_000 {
 				logf("write", "оператор управляет мышью и клавиатурой")
 			}
-			s.lastIn = time.Now()
 			switch typ {
 			case vMouse:
 				s.in.mouseMsg(p)

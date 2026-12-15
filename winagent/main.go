@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	version = "0.4.0"
+	version = "0.4.1"
 	// verMark lets the gateway read which version the exe it serves is (automatic updates).
 	verMark = "MCPWINVER=" + version + ";"
 	svcName = "mcpwin"

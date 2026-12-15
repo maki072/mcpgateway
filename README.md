@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.9.3:
-`e1534d67c6b1caee37b3a27cb08e8fbda4cd3dd7be71b54547b23ecd3059f5e6`
+Expected SHA-256 for v0.9.4:
+`5300029010d06062ab4082b37421516dedd9682e19c5d111b96108a5609a9955`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -81,7 +81,7 @@ A small bash forced command, not a service. It allows a fixed list of inspection
 `winagent/` is a Windows service (one Go binary, `bin/mcpwin-windows-amd64.exe`) that lets the gateway manage a Windows server. It speaks SSH itself, so the gateway talks to it like to any other host (`ssh` exec, `scp`), but it is not a general SSH server: no shell, no pty, no forwarding, and it answers only the gateway.
 
 - **Who can connect** – only addresses in `allow_from` (other connections are closed before SSH starts, and the installer adds a firewall rule for the same addresses), only the two gateway keys.
-- **Read key** – the command text is parsed with PowerShell's own parser and every command in it must be on the read-only list: `Get-*` from modules that ship with Windows, filters and formatters, and a fixed set of native tools with read-only arguments (`ipconfig /all`, `sc query`, `wevtutil qe`, `netsh ... show`, `reg query`, ...). Redirection, method calls outside a short list, .NET types, `&` with a computed name, functions and property assignment are refused. The process also runs with a token that has no privileges (no shutdown, debug, backup or take-ownership).
+- **Read key** – the command text is parsed with PowerShell's own parser and every command in it must be on the read-only list: `Get-*` from modules that ship with Windows, filters and formatters, and a fixed set of native tools with read-only arguments (`ipconfig /all`, `sc query`, `wevtutil qe`, `netsh ... show`, `reg query`, ...). Redirection, method calls outside a short list, .NET types, `&` with a computed name, functions, property assignment and `$PSDefaultParameterValues` are refused. The process also runs with a token that has no privileges (no shutdown, debug, backup or take-ownership).
 - **Write key** – full PowerShell as LocalSystem, graded before it runs:
   - *forbidden* (never run): disk and volume wiping, deleting shadow copies or backups, clearing event logs, boot configuration, `Invoke-Expression`, `-EncodedCommand`, deleting or moving a drive root, `Windows`, `Program Files`, `ProgramData`, `Users` or a path from `protected_paths`, and anything aimed at the agent itself;
   - *disruptive* (needs `allow_disruptive=true` on the gateway call): stopping or restarting services and processes, reboot, users and groups, firewall and network settings, machine registry, scheduled tasks, uninstalling, deletes whose target is not a literal path;
@@ -176,6 +176,20 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.9.4 + mcpwin 0.4.1 + mcp016view 1.0.5
+- Security and reliability hardening of the Windows agent; **update recommended** on servers with `mcpwin` and on PCs with mcp016desk (normal and hidden).
+- Read mode: some commands that can change the system passed the check of the read-only key; they are refused now. Writing to `$PSDefaultParameterValues`, `ForEach-Object` without a script block and `.psbase`/`.psadapted` are not accepted, and `.Replace()` works on text only.
+- Installing the service: a `%ProgramData%\mcpdesk` folder prepared by a non-administrator is moved aside (`mcpdesk.foreign-<time>`) instead of being used.
+- The screen module starts only if its full SHA-256 is the one the gateway named or this program carries. Long screen sessions no longer crash it after many capture restarts.
+- `tls_pin` counts only certificates of the verified chain; a pinned root certificate works too.
+- Pause also stops a screen or device session that is just being opened.
+- Remote update: the new program is written completely and started once for a check before it replaces the old one.
+- Hidden version: the server address no longer appears in two error messages.
+- Files from the operator app: an upload does not touch an existing `.part` file and replaces the old file in one step; the agent's key is not available there either.
+- Backups on PCs with mcp016desk are deleted after 30 days, as on servers (before, they were kept forever).
+- Screen input: key and button releases are not lost under load. A clipboard text that a password manager marks as private stays on the PC.
+- WebSocket (gateway and agent): memory is taken as data arrives, not by the announced length.
 
 ### v0.9.3
 - Knowledge base: parallel edits of one note (`fs op=patch`, `append_section`, `kb op=log`, saving in the web UI) no longer overwrite each other; `kb op=log` no longer cuts a card longer than 256 KiB.

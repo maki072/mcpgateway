@@ -7,6 +7,7 @@ package main
 
 import (
 	"errors"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -44,10 +45,11 @@ var (
 
 type rect struct{ L, T, R, B int32 }
 
-// displays lists the monitors, the primary one first.
-func displays() []display {
-	var list []display
-	cb := syscall.NewCallback(func(h, hdc, lprc, lparam uintptr) uintptr {
+// Go never frees a callback and allows about 2000 of them, so there is one for the life of the process.
+var (
+	monMu   sync.Mutex
+	monList []display
+	monCB   = syscall.NewCallback(func(h, hdc, lprc, lparam uintptr) uintptr {
 		var mi struct {
 			Size   uint32
 			Mon    rect
@@ -57,12 +59,20 @@ func displays() []display {
 		}
 		mi.Size = uint32(unsafe.Sizeof(mi))
 		if r, _, _ := procGetMonitorInfoW.Call(h, uintptr(unsafe.Pointer(&mi))); r != 0 {
-			list = append(list, display{X: int(mi.Mon.L), Y: int(mi.Mon.T), W: int(mi.Mon.R - mi.Mon.L), H: int(mi.Mon.B - mi.Mon.T),
+			monList = append(monList, display{X: int(mi.Mon.L), Y: int(mi.Mon.T), W: int(mi.Mon.R - mi.Mon.L), H: int(mi.Mon.B - mi.Mon.T),
 				Primary: mi.Flags&1 != 0, Name: windows.UTF16ToString(mi.Device[:])})
 		}
 		return 1
 	})
-	procEnumDisplayMonitors.Call(0, 0, cb, 0)
+)
+
+// displays lists the monitors, the primary one first.
+func displays() []display {
+	monMu.Lock()
+	defer monMu.Unlock()
+	monList = nil
+	procEnumDisplayMonitors.Call(0, 0, monCB, 0)
+	list := monList
 	for i := range list {
 		if list[i].Primary && i > 0 {
 			list[0], list[i] = list[i], list[0]

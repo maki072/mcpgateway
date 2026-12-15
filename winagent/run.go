@@ -98,6 +98,13 @@ func encodePS(s string) string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
+// roGuard closes at run time what the text check cannot see: default parameters set through another variable
+// path, and FileInfo.Replace, which shares its name with the string method.
+const roGuard = `Remove-Variable -Name PSDefaultParameterValues -Scope Global -Force
+New-Variable -Name PSDefaultParameterValues -Value $null -Option Constant,AllScope -Scope Global
+Update-TypeData -TypeName System.IO.FileInfo -MemberType ScriptMethod -MemberName Replace -Value { throw 'Replace on a file is not allowed in read mode' } -Force
+`
+
 // runPS runs one command text in a fresh PowerShell and returns its exit code.
 // The process tree lives in a job object and is killed when the call ends, times out or the gateway disconnects.
 func (s *Server) runPS(ctx context.Context, src string, ro bool, stdout, stderr io.Writer) (int, error) {
@@ -106,11 +113,15 @@ func (s *Server) runPS(ctx context.Context, src string, ro bool, stdout, stderr 
 		return 0, err
 	}
 	defer os.Remove(script)
+	guard := ""
+	if ro {
+		guard = roGuard
+	}
 	wrapper := `$ProgressPreference='SilentlyContinue'
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 $OutputEncoding = New-Object Text.UTF8Encoding $false
 $global:LASTEXITCODE = 0
-try { & '` + strings.ReplaceAll(script, "'", "''") + `' | Out-String -Stream -Width 240 }
+` + guard + `try { & '` + strings.ReplaceAll(script, "'", "''") + `' | Out-String -Stream -Width 240 }
 catch { [Console]::Error.WriteLine(($_ | Out-String).Trim()); exit 1 }
 exit $LASTEXITCODE`
 	cmd := exec.Command(s.cfg.PowerShell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -151,9 +162,15 @@ exit $LASTEXITCODE`
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
-	if h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); err == nil {
-		_ = windows.AssignProcessToJobObject(job, h)
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err == nil {
+		err = windows.AssignProcessToJobObject(job, h)
 		_ = windows.CloseHandle(h)
+	}
+	if err != nil { // without the job nothing would stop the command's children
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return 0, fmt.Errorf("job object: %w", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

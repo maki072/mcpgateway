@@ -104,8 +104,8 @@ var roMethods = set(`tostring trim trimstart trimend split replace contains star
 	tolowerinvariant toupperinvariant indexof lastindexof padleft padright adddays addhours addminutes addseconds
 	addmilliseconds addmonths addyears subtract touniversaltime tolocaltime toshortdatestring tofiletime tofiletimeutc
 	getstring getbytes gettype equals compareto match matches ismatch join containskey containsvalue getenumerator
-	tochararray getvalue getvaluenames getsubkeynames opensubkey format selectnodes selectsinglenode getattribute where
-	getfiles getdirectories`)
+	tochararray getvalue getvaluenames getsubkeynames opensubkey selectnodes selectsinglenode getattribute where
+	getfiles getdirectories`) // no "format": WMI volumes have a method of that name; [string]::Format is a static call
 
 type appRule func(w []string) error
 
@@ -289,8 +289,12 @@ func checkROCmd(c Cmd, extra map[string]bool) error {
 			}
 		}
 		if name == "foreach-object" {
+			blocks := 0
 			for _, a := range c.Args {
 				ok := a.T == "block"
+				if ok {
+					blocks++
+				}
 				if a.T == "param" {
 					p := strings.ToLower(strings.TrimPrefix(a.V, "-"))
 					ok = p != "" && (strings.HasPrefix("process", p) || strings.HasPrefix("begin", p) || strings.HasPrefix("end", p))
@@ -298,6 +302,9 @@ func checkROCmd(c Cmd, extra map[string]bool) error {
 				if !ok {
 					return errors.New("ForEach-Object in read mode takes only script blocks: write { $_.Name } instead of a bare member name")
 				}
+			}
+			if blocks == 0 {
+				return errors.New("ForEach-Object needs a script block in read mode")
 			}
 		}
 		return nil

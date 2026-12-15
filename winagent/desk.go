@@ -80,6 +80,7 @@ type Desk struct {
 	ctrlOut  chan any
 	lastAct  atomic.Int64
 	chatNew  atomic.Bool   // an operator message the window has not shown yet
+	modSHA   string        // the screen module that the gateway named or this build carries (under modMu)
 	sessWant atomic.Uint32 // the Windows session the operator picked with rd op=session (0: automatic)
 }
 
@@ -265,6 +266,7 @@ var (
 
 // run keeps the link up until ctx ends.
 func (d *Desk) run(ctx context.Context, takeover bool) {
+	go d.srv.pruneLoop(ctx)
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
 		d.update(func(s *DeskState) { s.Link = linkConnecting; s.NextTry = time.Time{} })
@@ -348,7 +350,9 @@ func friendlyLinkErr(err error) string {
 	case strings.Contains(s, "network is unreachable") || strings.Contains(s, "unreachable"):
 		return "нет связи с сетью"
 	case strings.Contains(s, "server answered"):
-		return "сервер не принял подключение: " + clip(strings.TrimPrefix(s, "server answered "), 80)
+		// the status only: the body may be a redirect page with the server's address (hidden version)
+		s, _, _ = strings.Cut(strings.TrimPrefix(s, "server answered "), ": ")
+		return "сервер не принял подключение: " + clip(s, 80)
 	case strings.HasPrefix(s, "gateway: "):
 		return strings.TrimPrefix(s, "gateway: ")
 	}
@@ -511,6 +515,19 @@ func (d *Desk) connectOnce(ctx context.Context, takeover bool) error {
 	}
 }
 
+// addStreams registers connections that a pause must close. false: the access is paused already.
+func (d *Desk) addStreams(cs ...net.Conn) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.st.Paused {
+		return false
+	}
+	for _, c := range cs {
+		d.streams[c] = struct{}{}
+	}
+	return true
+}
+
 func (d *Desk) openStream(ctx context.Context, tok string) {
 	d.mu.Lock()
 	paused := d.st.Paused
@@ -523,14 +540,10 @@ func (d *Desk) openStream(ctx context.Context, tok string) {
 		d.addLog("warn", "не удалось открыть сеанс: "+friendlyLinkErr(err))
 		return
 	}
-	d.mu.Lock()
-	if d.st.Paused {
-		d.mu.Unlock()
+	if !d.addStreams(ws) {
 		ws.Close()
 		return
 	}
-	d.streams[ws] = struct{}{}
-	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		delete(d.streams, ws)
@@ -606,10 +619,10 @@ func (d *Desk) openRelay(ctx context.Context, tok, target string) {
 		return
 	}
 	defer dev.Close()
-	d.mu.Lock()
-	d.streams[ws] = struct{}{}
-	d.streams[dev] = struct{}{}
-	d.mu.Unlock()
+	if !d.addStreams(ws, dev) { // paused while the device was being dialed
+		_, _ = ws.Write([]byte("ERR доступ приостановлен пользователем\n"))
+		return
+	}
 	defer func() {
 		d.mu.Lock()
 		delete(d.streams, ws)

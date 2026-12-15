@@ -68,10 +68,14 @@ function Add-Arg($list, $e, $consts) {
   }
 }
 
+# $PSDefaultParameterValues adds parameters to commands that the policy has already checked
+function Test-Defaults($v) { return ($v.VariablePath.UserPath -replace '^.*:', '') -eq 'PSDefaultParameterValues' }
+
 function Get-AssignKind($left) {
   while ($left -is [Management.Automation.Language.ConvertExpressionAst] -or $left -is [Management.Automation.Language.AttributedExpressionAst]) { $left = $left.Child }
   if ($left -is [Management.Automation.Language.VariableExpressionAst]) {
     if ($left.VariablePath.IsDriveQualified) { return 'drive' }
+    if (Test-Defaults $left) { return 'defaults' }
     return 'var'
   }
   if ($left -is [Management.Automation.Language.ArrayLiteralAst]) {
@@ -79,7 +83,7 @@ function Get-AssignKind($left) {
     return 'var'
   }
   if ($left -is [Management.Automation.Language.IndexExpressionAst]) {
-    if ($left.Target -is [Management.Automation.Language.VariableExpressionAst] -and -not $left.Target.VariablePath.IsDriveQualified) { return 'var' }
+    if ($left.Target -is [Management.Automation.Language.VariableExpressionAst] -and -not $left.Target.VariablePath.IsDriveQualified -and -not (Test-Defaults $left.Target)) { return 'var' }
     return 'member'
   }
   return 'member'
@@ -159,6 +163,7 @@ function Analyze([string]$src) {
       }
       'MemberExpressionAst' {
         if ($n.Member -isnot [Management.Automation.Language.StringConstantExpressionAst]) { [void]$features.Add('dynamic-member') }
+        elseif ($n.Member.Value -in 'psbase', 'psadapted') { [void]$features.Add('raw object access (' + $n.Member.Value + ')') }
       }
       'TypeExpressionAst' { [void]$types.Add([string]$n.TypeName.FullName) }
       'TypeConstraintAst' { [void]$types.Add([string]$n.TypeName.FullName) }
@@ -177,6 +182,7 @@ function Analyze([string]$src) {
       'DataStatementAst' { [void]$features.Add('data') }
       'DynamicKeywordStatementAst' { [void]$features.Add('dynamic-keyword') }
       'UsingExpressionAst' { [void]$features.Add('using-expression') }
+      'ForEachStatementAst' { [void]$assigns.Add((Get-AssignKind $n.Variable)) }
     }
   }
   return @{ errors = $errors; commands = $commands; redirs = $redirs; methods = $methods; types = $types; assigns = $assigns; drivevars = $drivevars; features = $features }

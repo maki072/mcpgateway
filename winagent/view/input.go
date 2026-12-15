@@ -128,6 +128,14 @@ func (j *injector) do(f func()) {
 	}
 }
 
+// must waits for room: a lost "up" would leave a key or a button pressed on the PC.
+func (j *injector) must(f func()) {
+	select {
+	case j.ch <- f:
+	case <-time.After(2 * time.Second):
+	}
+}
+
 // abs converts picture coordinates to SendInput's 0..65535 over the virtual desktop.
 func (j *injector) abs(x, y int) (int32, int32) {
 	d, sc := j.geom()
@@ -153,7 +161,11 @@ func (j *injector) mouseMsg(p []byte) {
 	kind, btn := p[0], int(p[1])
 	x, y := int(binary.LittleEndian.Uint16(p[2:])), int(binary.LittleEndian.Uint16(p[4:]))
 	delta := int16(binary.LittleEndian.Uint16(p[6:]))
-	j.do(func() {
+	put := j.do
+	if kind == 2 || kind == 3 {
+		put = j.must
+	}
+	put(func() {
 		ax, ay := j.abs(x, y)
 		move := mouseInput(ax, ay, 0, meMove|meAbsolute|meVirtDesk)
 		switch kind {
@@ -187,7 +199,7 @@ func (j *injector) keyMsg(p []byte) {
 		return
 	}
 	down, scan, ext := p[0] == 1, binary.LittleEndian.Uint16(p[1:]), p[3] == 1
-	j.do(func() {
+	j.must(func() {
 		fl := uint32(keScan)
 		if ext {
 			fl |= keExtended
@@ -231,7 +243,7 @@ func (j *injector) text(s string) {
 // releaseAll lifts every key and button the operator still holds.
 func (j *injector) releaseAll() {
 	done := make(chan struct{})
-	j.do(func() {
+	j.must(func() {
 		j.mu.Lock()
 		var ins []winInput
 		for k := range j.held {
@@ -243,7 +255,11 @@ func (j *injector) releaseAll() {
 		}
 		for b, down := range j.mouse {
 			if down && b <= 4 {
-				ins = append(ins, mouseInput(0, 0, 0, buttonFlags[b][1]))
+				data := uint32(0)
+				if b >= 3 { // XBUTTON1, XBUTTON2
+					data = b - 2
+				}
+				ins = append(ins, mouseInput(0, 0, data, buttonFlags[b][1]))
 			}
 		}
 		j.held, j.mouse = map[uint32]bool{}, map[uint32]bool{}
@@ -281,11 +297,21 @@ func isSystem() bool {
 
 // ---- clipboard ----
 
+// clipPrivate: password managers mark what they copy with this format; it must not leave the PC.
+var clipPrivate = sync.OnceValue(func() uintptr {
+	n, _ := windows.UTF16PtrFromString("ExcludeClipboardContentFromMonitorProcessing")
+	r, _, _ := user32.NewProc("RegisterClipboardFormatW").Call(uintptr(unsafe.Pointer(n)))
+	return r
+})
+
 func clipGet() (string, bool) {
 	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
 		return "", false
 	}
 	defer procCloseClipboard.Call()
+	if r, _, _ := user32.NewProc("IsClipboardFormatAvailable").Call(clipPrivate()); r != 0 {
+		return "", false
+	}
 	h, _, _ := procGetClipData.Call(13) // CF_UNICODETEXT
 	if h == 0 {
 		return "", true

@@ -138,9 +138,19 @@ func (c *wsConn) Read(p []byte) (int, error) {
 				return 0, err
 			}
 		}
-		buf := make([]byte, n)
-		if _, err := io.ReadFull(c.br, buf); err != nil {
-			return 0, err
+		if op >= 0x8 && n > 125 {
+			return 0, errors.New("websocket: control frame too large")
+		}
+		// memory follows the data that came, not the length that the header promises
+		buf := make([]byte, min(n, wsChunk))
+		for got := 0; ; {
+			if _, err := io.ReadFull(c.br, buf[got:]); err != nil {
+				return 0, err
+			}
+			if got = len(buf); uint64(got) == n {
+				break
+			}
+			buf = append(buf, make([]byte, min(n-uint64(got), uint64(got)))...)
 		}
 		if masked {
 			for i := range buf {

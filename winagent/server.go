@@ -100,6 +100,18 @@ func (s *Server) tooManyFailures(add bool) bool {
 	return len(s.fails) >= 10
 }
 
+// pruneLoop drops old backups twice a day, in the server agent and in mcp016desk alike.
+func (s *Server) pruneLoop(ctx context.Context) {
+	for {
+		s.pruneBackups()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(12 * time.Hour):
+		}
+	}
+}
+
 func (s *Server) serve(ctx context.Context) error {
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
@@ -110,16 +122,7 @@ func (s *Server) serve(ctx context.Context) error {
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
-	go func() {
-		for {
-			s.pruneBackups()
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(12 * time.Hour):
-			}
-		}
-	}()
+	go s.pruneLoop(ctx)
 	for {
 		c, err := ln.Accept()
 		if err != nil {

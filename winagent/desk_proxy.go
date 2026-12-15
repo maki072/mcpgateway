@@ -326,11 +326,14 @@ func (c *DeskConf) tlsConfig() *tls.Config {
 	cfg := &tls.Config{ServerName: c.host, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12}
 	if len(c.TLSPin) > 0 {
 		cfg.VerifyConnection = func(cs tls.ConnectionState) error {
-			for _, cert := range cs.PeerCertificates {
-				h := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-				for _, p := range c.TLSPin {
-					if p == hex.EncodeToString(h[:]) {
-						return nil
+			// only certificates of a chain that Windows verified count: the peer may send any others along
+			for _, chain := range cs.VerifiedChains {
+				for _, cert := range chain {
+					h := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+					for _, p := range c.TLSPin {
+						if p == hex.EncodeToString(h[:]) {
+							return nil
+						}
 					}
 				}
 			}

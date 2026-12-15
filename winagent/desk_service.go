@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -48,6 +49,62 @@ func (d *Desk) writeServiceStatus() {
 	if os.WriteFile(tmp, b, 0o644) == nil {
 		_ = os.Rename(tmp, p)
 	}
+}
+
+// privateDir makes sure that dir belongs to administrators and that only they and SYSTEM have access. Any user
+// may create folders in %ProgramData%, so one that somebody else prepared is moved aside, not adopted: its owner
+// could give himself access again at any time. owner is an SDDL account ("BA").
+func privateDir(dir, owner string) error {
+	const acl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	want, err := windows.SecurityDescriptorFromString("O:" + owner + acl)
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(dir); err == nil {
+		if fi.Mode().IsDir() && privateOwner(dir, want) {
+			return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, daclOf(want), nil)
+		}
+		if err := os.Rename(dir, fmt.Sprintf("%s.foreign-%d", dir, time.Now().Unix())); err != nil {
+			return fmt.Errorf("папка %s создана не администратором: %w", dir, err)
+		}
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: want}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	return windows.CreateDirectory(p, sa) // owner and access from the first moment
+}
+
+func daclOf(sd *windows.SECURITY_DESCRIPTOR) *windows.ACL { a, _, _ := sd.DACL(); return a }
+
+// privateOwner: the directory is owned by want's owner or SYSTEM and grants access to nobody but administrators.
+func privateOwner(dir string, want *windows.SECURITY_DESCRIPTOR) bool {
+	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	o, _, err := sd.Owner()
+	w, _, err2 := want.Owner()
+	if err != nil || err2 != nil || !(o.Equals(w) || o.IsWellKnown(windows.WinLocalSystemSid)) {
+		return false
+	}
+	a, _, err := sd.DACL()
+	if err != nil || a == nil {
+		return false
+	}
+	for i := uint32(0); i < uint32(a.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(a, i, &ace) != nil {
+			return false
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !(sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
+			return false
+		}
+	}
+	return true
 }
 
 // ensurePublic creates public with its permissions (installer, and a service updated in place).
@@ -226,10 +283,7 @@ func deskInstallService(exe, fromData string) error {
 		}
 	}
 	dd := serviceDataDir()
-	if err := os.MkdirAll(dd, 0o700); err != nil {
-		return err
-	}
-	if err := run("icacls", dd, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
+	if err := privateDir(dd, "BA"); err != nil {
 		return err
 	}
 	if !samePath(fromData, dd) {

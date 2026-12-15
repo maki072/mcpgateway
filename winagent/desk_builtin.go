@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -300,29 +302,27 @@ func (d *Desk) selfUpdate(ch ssh.Channel, rest string, ev map[string]any, deny f
 	if strings.TrimSpace(rest) == "" || !within(d.srv.scratch, src) {
 		return deny("usage: mcpwin selfupdate <file uploaded to the scratch directory>")
 	}
-	nc, err := readDeskConf(src)
-	if err != nil || nc == nil {
+	b, err := os.ReadFile(src) // read once: what is checked is what gets installed
+	if err != nil || len(b) < 1<<20 || string(b[:2]) != "MZ" {
+		return deny("not a Windows program")
+	}
+	js, err := trailerOf(b)
+	if err != nil {
+		return deny("the file is not an mcp016desk build with a gateway configuration")
+	}
+	nc, err := parseDeskConf(js)
+	if err != nil {
 		return deny("the file is not an mcp016desk build with a gateway configuration")
 	}
 	if !nc.sameGateway(d.conf) {
 		return deny("the new build belongs to another gateway or has other keys; refused")
-	}
-	b, err := os.ReadFile(src)
-	if err != nil || len(b) < 1<<20 || string(b[:2]) != "MZ" {
-		return deny("not a Windows program")
 	}
 	if d.conf.Hide && !nc.Hide { // a quiet copy stays quiet
 		if b, err = withHide(b); err != nil {
 			return fail(err)
 		}
 	}
-	old := d.exe + ".old"
-	_ = os.Remove(old)
-	if err := os.Rename(d.exe, old); err != nil {
-		return fail(fmt.Errorf("cannot move the running program aside: %v", err))
-	}
-	if err := os.WriteFile(d.exe, b, 0o755); err != nil {
-		_ = os.Rename(old, d.exe)
+	if err := swapExe(d.exe, b, probeExe); err != nil {
 		return fail(err)
 	}
 	_ = os.Remove(src)
@@ -341,6 +341,52 @@ func (d *Desk) selfUpdate(ch ssh.Channel, rest string, ev map[string]any, deny f
 		}
 	}()
 	return 0
+}
+
+// probeExe: the new program must at least start on this PC before it replaces the one that works.
+func probeExe(p string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p, "version")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("the new program does not start here (%v); nothing was changed", err)
+	}
+	return nil
+}
+
+// swapExe puts b in place of the running program. The new file is complete on disk before the swap, so a power
+// cut leaves a working program, and a failure at any step leaves the old one.
+func swapExe(exe string, b []byte, probe func(string) error) error {
+	tmp := strings.TrimSuffix(exe, ".exe") + ".new.exe"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp) // gone after the rename
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = probe(tmp)
+	}
+	if err != nil {
+		return err
+	}
+	old := exe + ".old"
+	_ = os.Remove(old)
+	if err := os.Rename(exe, old); err != nil {
+		return fmt.Errorf("cannot move the running program aside: %v", err)
+	}
+	if err := os.Rename(tmp, exe); err != nil {
+		_ = os.Rename(old, exe)
+		return err
+	}
+	return nil
 }
 
 // cleanupOld removes the previous binary left by an update.
