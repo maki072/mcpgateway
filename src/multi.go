@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -500,11 +501,12 @@ const (
 	defUploadMB = 64
 	maxUploadMB = 256
 	uploadTTL   = 10 * time.Minute
+	minFree     = 512 << 20 // left free on the disk by uploads
 )
 
 func (a *App) newUpload(name string, maxMB int) (string, error) {
 	rel, err := cleanRel(name)
-	if err != nil || rel == "." || strings.HasSuffix(name, "/") {
+	if err != nil || rel == "." || strings.HasSuffix(name, "/") || checkName(rel) != nil {
 		return "", errors.New("name: a relative file path under the tmp root, e.g. incoming/app.tgz")
 	}
 	if maxMB <= 0 {
@@ -557,11 +559,17 @@ func (a *App) uploadPut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "tmp root unavailable", http.StatusInternalServerError)
 		return
 	}
+	if free, _, ok := diskSpace(root.Name()); ok && free < s.Max+minFree { // the knowledge base may be on the same disk
+		http.Error(w, "not enough disk space on the gateway", http.StatusInsufficientStorage)
+		return
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTTL)) // the server's 30 s are for ordinary requests
 	if err := mkdirAll(root, path.Dir(s.Name)); err != nil {
 		http.Error(w, "cannot create directory", http.StatusInternalServerError)
 		return
 	}
-	f, err := root.OpenFile(s.Name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640)
+	part := path.Join(path.Dir(s.Name), ".part-"+randToken(8)) // the target changes only after a complete transfer
+	f, err := root.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 	if err != nil {
 		http.Error(w, "cannot create file", http.StatusInternalServerError)
 		return
@@ -571,10 +579,17 @@ func (a *App) uploadPut(w http.ResponseWriter, r *http.Request) {
 	if e := f.Close(); cerr == nil {
 		cerr = e
 	}
+	if cerr == nil { // os.Root.Rename needs Go 1.25; both names are in a directory root has just opened
+		cerr = os.Rename(filepath.Join(root.Name(), part), filepath.Join(root.Name(), s.Name))
+	}
 	if cerr != nil {
-		_ = root.Remove(s.Name)
+		_ = root.Remove(part)
 		a.audit.log(map[string]any{"ev": "upload", "ip": ip.String(), "path": s.Name, "ok": false, "error": cerr.Error()})
-		http.Error(w, "upload failed: "+cerr.Error(), http.StatusRequestEntityTooLarge)
+		code := http.StatusInternalServerError
+		if big := (*http.MaxBytesError)(nil); errors.As(cerr, &big) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, "upload failed: "+cerr.Error(), code)
 		return
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
@@ -587,14 +602,15 @@ func (a *App) uploadPut(w http.ResponseWriter, r *http.Request) {
 const (
 	maxImportFiles = 500
 	maxImportBytes = 32 << 20
+	maxImportRaw   = 512 << 20 // unpacked size of the whole archive, skipped entries included
 )
 
 func (a *App) importArchive(tmpPath, prefix string, overwrite, redact bool) (string, error) {
-	local, err := a.fsys.tmpLocalPath(tmpPath)
+	rel, err := cleanRel(tmpPath)
 	if err != nil {
 		return "", err
 	}
-	fh, err := os.Open(local)
+	fh, err := a.fsys.roots["tmp"].Open(rel)
 	if err != nil {
 		return "", errors.New("tmp_path does not exist")
 	}
@@ -617,7 +633,8 @@ func (a *App) importArchive(tmpPath, prefix string, overwrite, redact bool) (str
 			return "", errors.New("prefix: a relative kb directory")
 		}
 	}
-	tr := tar.NewReader(rd)
+	lim := &io.LimitedReader{R: rd, N: maxImportRaw}
+	tr := tar.NewReader(lim)
 	var done, existing, unsuitable, secret int
 	var names, notes []string
 	var total int64
@@ -625,6 +642,9 @@ func (a *App) importArchive(tmpPath, prefix string, overwrite, redact bool) (str
 		hd, err := tr.Next()
 		if err == io.EOF {
 			break
+		}
+		if lim.N <= 0 {
+			return "", fmt.Errorf("the archive unpacks to more than %d MiB; %d notes were imported before that", maxImportRaw>>20, done)
 		}
 		if err != nil {
 			return "", fmt.Errorf("archive: %v", err)

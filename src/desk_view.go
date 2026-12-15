@@ -192,6 +192,24 @@ func (c *countConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+const viewIdle = 90 * time.Second // a viewer silent for this long is gone
+
+// idleConn gives every read and write of a long-lived connection its own deadline.
+type idleConn struct {
+	net.Conn
+	r io.Reader // the buffered reader left from the HTTP server
+}
+
+func (c *idleConn) Read(p []byte) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(viewIdle))
+	return c.r.Read(p)
+}
+
+func (c *idleConn) Write(p []byte) (int, error) {
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(viewIdle))
+	return c.Conn.Write(p)
+}
+
 // uiView is the operator's WebSocket for one PC: /ui/api/view?id=<id>.
 func (a *App) uiView(w http.ResponseWriter, r *http.Request) {
 	h := a.desk
@@ -209,11 +227,18 @@ func (a *App) uiView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := strconv.ParseUint(r.URL.Query().Get("session"), 10, 32)
+	ss := a.uiSessionFrom(r)
+	if ss == nil {
+		jerr(w, 401, "not logged in")
+		return
+	}
 	ws, err := wsUpgrade(w, r)
 	if err != nil {
 		return
 	}
 	defer ws.Close()
+	ic := &idleConn{Conn: ws.Conn, r: ws.br}
+	ws.Conn, ws.br = ic, bufio.NewReader(ic)
 	fail := func(msg string) {
 		js, _ := json.Marshal(map[string]string{"error": msg})
 		_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -240,7 +265,18 @@ func (a *App) uiView(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{}, 2)
 	go func() { _, _ = io.Copy(cs, ws); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(ws, cs); done <- struct{}{} }()
-	<-done
+	ping := time.NewTicker(viewIdle / 3)
+	defer ping.Stop()
+	for open := true; open; {
+		select {
+		case <-done:
+			open = false
+		case <-ss.done: // signed out, or the passphrase was changed
+			open = false
+		case <-ping.C: // browsers answer pings by themselves, also in a background tab
+			open = ws.Ping() == nil
+		}
+	}
 	a.audit.log(map[string]any{"ev": "desk_view_end", "id": id, "ip": ip, "secs": int(time.Since(start).Seconds()),
 		"bytes_in": cs.out.Load(), "bytes_out": cs.in.Load()})
 }

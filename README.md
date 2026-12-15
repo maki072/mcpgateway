@@ -46,8 +46,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 sha256sum ../bin/mcpgw-linux-amd64
 ```
 
-Expected SHA-256 for v0.9.2:
-`83f19dbaadaf7fc6395e0c7a65acf23c477146975c7f7bf4e2e33d8e541d9656`
+Expected SHA-256 for v0.9.3:
+`e1534d67c6b1caee37b3a27cb08e8fbda4cd3dd7be71b54547b23ecd3059f5e6`
 
 Windows parts (same flags, `GOOS=windows`; checksums of all four files in `bin/SHA256SUMS`):
 
@@ -176,6 +176,16 @@ End-to-end test on Windows (needs Git for Windows' `ssh`): `cd src && MCPDESK_E2
 **Limits.** The exe is not code-signed, so SmartScreen and some antiviruses warn on first run; signing it is recommended. NTLM/Kerberos proxy authentication is not supported (Basic only). Ctrl+Alt+Del can be sent only when the agent runs as the service.
 
 ## Changelog
+
+### v0.9.3
+- Knowledge base: parallel edits of one note (`fs op=patch`, `append_section`, `kb op=log`, saving in the web UI) no longer overwrite each other; `kb op=log` no longer cuts a card longer than 256 KiB.
+- `kb op=find` and the index filter logs, folders and tags before the result limit: a note is no longer hidden by hundreds of matching log entries.
+- Reading notes no longer waits for a backup or an export.
+- Signing out or changing the password closes the PC screens opened from that web session.
+- Uploads: a failed one leaves the previous file untouched, a slow one is no longer cut after 30 s, and 512 MiB of the disk stay free.
+- A tenth of the connection limit is kept for the trusted networks. Imported archives may unpack to 512 MiB at most. Names of new notes and files: up to 240 bytes per part, no control characters.
+- The password page says that MCP clients have to be connected again after a change (so since v0.9.2).
+- The Windows programs are unchanged.
 
 ### v0.9.2
 - Security and reliability hardening of the gateway; **upgrade recommended**. Also copy the new `deploy/mcp-ro-shell` to every host that uses it: upgrading the gateway does not change it.

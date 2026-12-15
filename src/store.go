@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	_ "modernc.org/sqlite" // pure Go SQLite (no CGO)
 )
@@ -25,6 +27,7 @@ const (
 	histKeepDB  = 20
 	trashKeep   = 2000
 	trashMaxAge = 90 * 24 * time.Hour
+	ftsMax      = 300 // candidates the index hands to the scorer
 )
 
 var schemaStmts = []string{
@@ -63,7 +66,7 @@ type KBStore struct {
 }
 
 func dsn(p string) string {
-	return "file:" + p + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	return "file:" + p + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
 }
 
 func openKBStore(p string) (*KBStore, error) {
@@ -74,7 +77,7 @@ func openKBStore(p string) (*KBStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	db.SetMaxOpenConns(4) // WAL: readers do not wait for a backup or a writer; writers queue on BEGIN IMMEDIATE
 	for _, s := range schemaStmts {
 		if _, err := db.Exec(s); err != nil {
 			db.Close()
@@ -226,59 +229,87 @@ func (k *KBStore) snapshot(tx *sql.Tx, kind, rel, body string) error {
 }
 
 func (k *KBStore) write(rel, content, mode string) (string, error) {
-	if strings.IndexByte(content, 0) >= 0 {
-		return "", errors.New("content must be text (no NUL bytes)")
-	}
 	if len(content) > maxWrite {
 		return "", fmt.Errorf("content too large (limit %d bytes per call)", maxWrite)
 	}
 	if mode != "create" && mode != "overwrite" && mode != "append" {
 		return "", errors.New("mode must be create, overwrite or append")
 	}
+	changed, err := k.edit(rel, func(cur *fileStat, body string) (string, error) {
+		switch {
+		case mode == "create" && cur != nil:
+			return "", errors.New("file exists; use mode=overwrite or append")
+		case mode == "append":
+			return body + content, nil
+		}
+		return content, nil
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case !changed:
+		return fmt.Sprintf("unchanged kb:%s", rel), nil
+	}
+	return fmt.Sprintf("wrote %d bytes to kb:%s", len(content), rel), nil
+}
+
+// checkName bounds the name of a new note or file: it must also work as a file name in the export.
+func checkName(rel string) error {
+	if len(rel) > 1000 || strings.IndexFunc(rel, unicode.IsControl) >= 0 {
+		return errors.New("path: too long or with control characters")
+	}
+	for _, p := range strings.Split(rel, "/") {
+		if len(p) > 240 {
+			return errors.New("path: a name is longer than 240 bytes")
+		}
+	}
+	return nil
+}
+
+// edit changes one note in a single transaction: fn gets the current note (cur is nil when there is none)
+// and returns the new text, so parallel edits cannot overwrite each other.
+func (k *KBStore) edit(rel string, fn func(cur *fileStat, body string) (string, error)) (bool, error) {
 	tx, err := k.db.Begin()
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	defer tx.Rollback()
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts); i++ {
 		var kind string
 		if tx.QueryRow(`SELECT kind FROM nodes WHERE path=?`, strings.Join(parts[:i], "/")).Scan(&kind) == nil && kind == "file" {
-			return "", fmt.Errorf("parent %q is a file", strings.Join(parts[:i], "/"))
+			return false, fmt.Errorf("parent %q is a file", strings.Join(parts[:i], "/"))
 		}
 	}
-	var kind, body string
-	err = tx.QueryRow(`SELECT kind,body FROM nodes WHERE path=?`, rel).Scan(&kind, &body)
-	exists := err == nil
+	var kind, body, mt string
+	err = tx.QueryRow(`SELECT kind,body,mtime FROM nodes WHERE path=?`, rel).Scan(&kind, &body, &mt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
+		return false, err
 	}
-	if exists && kind == "dir" {
-		return "", errors.New("target is a directory")
+	var cur *fileStat
+	if err == nil {
+		t, _ := time.Parse(time.RFC3339Nano, mt)
+		cur = &fileStat{size: int64(len(body)), mtime: t}
+	} else if err := checkName(rel); err != nil {
+		return false, err
 	}
-	if !exists && k.dirExists(tx, rel) {
-		return "", errors.New("target is a directory")
+	if kind == "dir" || cur == nil && k.dirExists(tx, rel) {
+		return false, errors.New("target is a directory")
 	}
-	newBody := content
-	switch mode {
-	case "create":
-		if exists {
-			return "", errors.New("file exists; use mode=overwrite or append")
-		}
-	case "append":
-		if exists {
-			if len(body)+len(content) > maxFileSize {
-				return "", errors.New("file would exceed size limit")
-			}
-			newBody = body + content
-		}
+	newBody, err := fn(cur, body)
+	switch {
+	case err != nil:
+		return false, err
+	case strings.IndexByte(newBody, 0) >= 0:
+		return false, errors.New("content must be text (no NUL bytes)")
+	case len(newBody) > maxFileSize:
+		return false, errors.New("file would exceed size limit")
+	case cur != nil && newBody == body:
+		return false, nil
 	}
-	if exists && newBody == body {
-		return fmt.Sprintf("unchanged kb:%s", rel), nil
-	}
-	if exists {
+	if cur != nil {
 		if err := k.snapshot(tx, "history", rel, body); err != nil {
-			return "", fmt.Errorf("history snapshot failed, write aborted: %w", err)
+			return false, fmt.Errorf("history snapshot failed, write aborted: %w", err)
 		}
 	}
 	d := makeDoc(rel, newBody)
@@ -287,12 +318,9 @@ func (k *KBStore) write(rel, content, mode string) (string, error) {
 		title=excluded.title, summary=excluded.summary, tags=excluded.tags, updated=excluded.updated`,
 		rel, "file", newBody, len(newBody), nowStr(), d.Title, d.Summary, strings.Join(d.Tags, ","), d.Updated)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("wrote %d bytes to kb:%s", len(content), rel), nil
+	return true, tx.Commit()
 }
 
 func (k *KBStore) remove(rel string) (string, error) {
@@ -403,6 +431,9 @@ func (k *KBStore) docs(base string, includeLogs bool, paths []string) ([]kbDoc, 
 		q += ` AND (path=? OR (path>=? AND path<?))`
 		args = append(args, base, lo, hi)
 	}
+	if !includeLogs { // in SQL, so that logs do not use up the limit
+		q += ` AND path NOT LIKE 'log/%' AND path NOT LIKE '%/log/%'`
+	}
 	if paths != nil {
 		if len(paths) == 0 {
 			return nil, nil
@@ -423,16 +454,14 @@ func (k *KBStore) docs(base string, includeLogs bool, paths []string) ([]kbDoc, 
 		if err := rows.Scan(&p, &b); err != nil {
 			return nil, err
 		}
-		if !includeLogs && (strings.Contains(p, "/log/") || strings.HasPrefix(p, "log/")) {
-			continue
-		}
+
 		out = append(out, makeDoc(p, b))
 	}
 	return out, rows.Err()
 }
 
 // ftsPaths returns the notes matching every word (prefix match), best first; errors yield nil (caller falls back).
-func (k *KBStore) ftsPaths(words []string) []string {
+func (k *KBStore) ftsPaths(words []string, base string, includeLogs bool) []string {
 	var parts []string
 	for _, w := range words {
 		w = strings.ReplaceAll(w, `"`, `""`)
@@ -444,7 +473,15 @@ func (k *KBStore) ftsPaths(words []string) []string {
 	if len(parts) == 0 {
 		return nil
 	}
-	rows, err := k.db.Query(`SELECT path FROM fts WHERE fts MATCH ? ORDER BY bm25(fts, 0.0, 5.0, 5.0, 3.0, 1.0) LIMIT 300`, strings.Join(parts, " "))
+	q, args := `SELECT path FROM fts WHERE fts MATCH ?`, []any{strings.Join(parts, " ")}
+	if base != "." {
+		lo, hi := prefixRange(base)
+		q, args = q+` AND (path=? OR (path>=? AND path<?))`, append(args, base, lo, hi)
+	}
+	if !includeLogs {
+		q += ` AND path NOT LIKE 'log/%' AND path NOT LIKE '%/log/%'`
+	}
+	rows, err := k.db.Query(q+` ORDER BY bm25(fts, 0.0, 5.0, 5.0, 3.0, 1.0) LIMIT ?`, append(args, ftsMax)...)
 	if err != nil {
 		return nil
 	}
@@ -668,6 +705,10 @@ func (k *KBStore) exportDir(dir string) (int, error) {
 		}
 		cl, e := cleanRel(p)
 		if e != nil || cl == "." {
+			continue
+		}
+		if checkName(cl) != nil { // from before names were checked: it stays in the snapshot
+			log.Printf("kb export: %.80q skipped: its name does not fit a file system", cl)
 			continue
 		}
 		dst := filepath.Join(dir, filepath.FromSlash(cl))

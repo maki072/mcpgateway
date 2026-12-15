@@ -136,30 +136,20 @@ func combinedTools() []tool {
 					return "", nil, true, err
 				}
 				lf := map[string]any{"root": x.Root, "path": x.Path, "section": x.Section, "bytes": len(x.New) + len(x.Content)}
-				s, more, err := a.fsys.read(x.Root, x.Path, 0, maxRead)
-				if err != nil {
-					return "", lf, true, err
-				}
-				if more {
-					return "", lf, true, errors.New("file larger than 256 KiB: rewrite it with op=write instead")
-				}
-				var ns, msg string
-				if op == "patch" {
-					n := 0
-					if ns, n, err = patchText(s, x.Old, x.New, x.ReplaceAll); err != nil {
-						return "", lf, true, err
+				var msg string
+				err := a.fsys.edit(x.Root, x.Path, func(_ *fileStat, s string) (string, error) {
+					if op == "patch" {
+						ns, n, err := patchText(s, x.Old, x.New, x.ReplaceAll)
+						msg = fmt.Sprintf("patched %s:%s (%d replacement(s), %d -> %d bytes)", x.Root, x.Path, n, len(s), len(ns))
+						return ns, err
 					}
-					msg = fmt.Sprintf("patched %s:%s (%d replacement(s), %d -> %d bytes)", x.Root, x.Path, n, len(s), len(ns))
-				} else {
 					if strings.TrimSpace(x.Content) == "" {
-						return "", lf, true, errors.New("content is empty")
-					}
-					if ns, err = appendToSection(s, x.Section, x.Content); err != nil {
-						return "", lf, true, err
+						return "", errors.New("content is empty")
 					}
 					msg = fmt.Sprintf("appended %d bytes to section %q of %s:%s", len(x.Content), x.Section, x.Root, x.Path)
-				}
-				if _, err := a.fsys.write(x.Root, x.Path, ns, "overwrite"); err != nil {
+					return appendToSection(s, x.Section, x.Content)
+				})
+				if err != nil {
 					return "", lf, true, err
 				}
 				return msg, lf, true, nil

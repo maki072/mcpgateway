@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
@@ -33,7 +32,8 @@ const uiTTL = 30 * 24 * time.Hour
 type uiSession struct {
 	csrf    string
 	created time.Time
-	ipk     string // remote sessions are bound to the client address; "" for trusted ones
+	ipk     string        // remote sessions are bound to the client address; "" for trusted ones
+	done    chan struct{} // closed when the session ends: open screens end with it
 }
 
 func (ss *uiSession) expired(now time.Time) bool { return now.Sub(ss.created) > uiTTL }
@@ -45,20 +45,30 @@ type uiSessions struct {
 
 func newUISessions() *uiSessions { return &uiSessions{m: map[string]*uiSession{}} }
 
+// endLocked removes a session. Caller holds s.mu.
+func (s *uiSessions) endLocked(k string) {
+	if ss := s.m[k]; ss != nil {
+		delete(s.m, k)
+		close(ss.done)
+	}
+}
+
 func (s *uiSessions) create(ipk string) (string, *uiSession) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
 	for k, v := range s.m {
 		if v.expired(now) {
-			delete(s.m, k)
+			s.endLocked(k)
 		}
 	}
 	if len(s.m) >= 20 { // a single operator: drop everything older rather than grow
-		s.m = map[string]*uiSession{}
+		for k := range s.m {
+			s.endLocked(k)
+		}
 	}
 	tok := randToken(32)
-	ss := &uiSession{csrf: randToken(24), created: now, ipk: ipk}
+	ss := &uiSession{csrf: randToken(24), created: now, ipk: ipk, done: make(chan struct{})}
 	s.m[sha(tok)] = ss
 	return tok, ss
 }
@@ -75,7 +85,7 @@ func (s *uiSessions) get(tok, ipk string) *uiSession {
 	}
 	now := time.Now()
 	if ss.expired(now) || (ss.ipk != "" && ss.ipk != ipk) {
-		delete(s.m, sha(tok))
+		s.endLocked(sha(tok))
 		return nil
 	}
 	return ss
@@ -83,7 +93,7 @@ func (s *uiSessions) get(tok, ipk string) *uiSession {
 
 func (s *uiSessions) drop(tok string) {
 	s.mu.Lock()
-	delete(s.m, sha(tok))
+	s.endLocked(sha(tok))
 	s.mu.Unlock()
 }
 
@@ -295,14 +305,25 @@ func (a *App) uiFile(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 400, "mode must be create or overwrite")
 			return
 		}
-		if x.Mode == "overwrite" && x.ExpectMTime != "" {
-			if st, err := a.fsys.stat(x.Root, x.Path); err == nil && st.ModTime().UTC().Format(time.RFC3339Nano) != x.ExpectMTime {
-				jerr(w, 409, "file changed since you opened it (edited elsewhere); reload before saving")
-				return
-			}
+		var msg string
+		var err error
+		stale := false
+		if x.Mode == "overwrite" && x.ExpectMTime != "" { // compare and write in one step
+			msg = "saved " + x.Root + ":" + x.Path
+			err = a.fsys.edit(x.Root, x.Path, func(cur *fileStat, _ string) (string, error) {
+				if stale = cur.ModTime().UTC().Format(time.RFC3339Nano) != x.ExpectMTime; stale {
+					return "", errors.New("file changed since you opened it (edited elsewhere); reload before saving")
+				}
+				return x.Content, nil
+			})
+		} else {
+			msg, err = a.fsys.write(x.Root, x.Path, x.Content, x.Mode)
 		}
-		msg, err := a.fsys.write(x.Root, x.Path, x.Content, x.Mode)
 		a.uiLog(r, "write", map[string]any{"root": x.Root, "path": x.Path, "mode": x.Mode, "bytes": len(x.Content), "ok": err == nil})
+		if stale {
+			jerr(w, 409, err.Error())
+			return
+		}
 		if err != nil {
 			jerr(w, 400, err.Error())
 			return
@@ -493,16 +514,15 @@ func tailLines(p string, n int) ([]string, error) {
 	if st, err := f.Stat(); err == nil && st.Size() > 8<<20 {
 		_, _ = f.Seek(-(8 << 20), io.SeekEnd)
 	}
-	var ring []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		ring = append(ring, sc.Text())
-		if len(ring) > n {
-			ring = ring[1:]
-		}
+	b, err := io.ReadAll(io.LimitReader(f, 16<<20)) // the log may grow while it is read
+	if err != nil {
+		return nil, err
 	}
-	return ring, nil
+	if len(b) == 0 {
+		return nil, nil
+	}
+	l := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	return l[max(0, len(l)-n):], nil
 }
 
 // ---- statistics ----

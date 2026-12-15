@@ -81,6 +81,44 @@ type FS struct {
 	roots map[string]*os.Root // only "tmp" lives on disk
 	kb    *KBStore            // "kb" lives in SQLite
 	mu    sync.Mutex
+	emu   sync.Mutex // one edit of a tmp file at a time
+}
+
+// edit replaces the text of an existing file with fn's result; parallel edits of a note do not lose each other.
+func (f *FS) edit(root, rel string, fn func(cur *fileStat, body string) (string, error)) error {
+	if c, ok, err := f.kbRel(root, rel); ok {
+		if err != nil {
+			return err
+		}
+		if c == "." || reserved(c) {
+			return errors.New("invalid target path")
+		}
+		_, err = f.kb.edit(c, func(cur *fileStat, body string) (string, error) {
+			if cur == nil {
+				return "", errors.New("not found")
+			}
+			return fn(cur, body)
+		})
+		return err
+	}
+	f.emu.Lock()
+	defer f.emu.Unlock()
+	st, err := f.stat(root, rel)
+	if err != nil {
+		return err
+	}
+	s, more, err := f.read(root, rel, 0, maxRead)
+	if err != nil {
+		return err
+	}
+	if more {
+		return errors.New("file larger than 256 KiB: rewrite it with op=write instead")
+	}
+	if s, err = fn(st, s); err != nil {
+		return err
+	}
+	_, err = f.write(root, rel, s, "overwrite")
+	return err
 }
 
 func openFS(kb *KBStore, tmp string) (*FS, error) {
@@ -320,6 +358,11 @@ func (f *FS) write(root, rel, content, mode string) (string, error) {
 	}
 	st, serr := r.Stat(rel)
 	exists := serr == nil
+	if !exists {
+		if err := checkName(rel); err != nil {
+			return "", err
+		}
+	}
 	if exists && st.IsDir() {
 		return "", errors.New("target is a directory")
 	}

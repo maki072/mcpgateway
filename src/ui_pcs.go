@@ -223,7 +223,7 @@ func (a *App) uiPassword(w http.ResponseWriter, r *http.Request) {
 	a.sess.dropOthers(keep)
 	a.st.revokeAll() // a leaked passphrase may already have produced tokens
 	a.audit.log(map[string]any{"ev": "password_changed", "ip": clientIP(r).String(), "backup": bak})
-	writeJSON(w, 200, map[string]string{"message": "Пароль изменён. Другие сеансы веб-интерфейса завершены."})
+	writeJSON(w, 200, map[string]string{"message": "Пароль изменён. Другие сеансы веб-интерфейса завершены, MCP-клиенты (например, Claude) нужно подключить заново."})
 }
 
 func (s *uiSessions) dropOthers(tok string) {
@@ -232,7 +232,7 @@ func (s *uiSessions) dropOthers(tok string) {
 	k := sha(tok)
 	for h := range s.m {
 		if h != k {
-			delete(s.m, h)
+			s.endLocked(h)
 		}
 	}
 }

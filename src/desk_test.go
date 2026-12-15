@@ -157,7 +157,13 @@ func TestDeskE2E(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	a.desk.routes(mux)
-	mux.HandleFunc("/test/view", a.uiView)
+	a.sess = newUISessions()
+	tok, _ := a.sess.create("")
+	viewSignOut = func() { a.sess.drop(tok) }
+	mux.HandleFunc("/test/view", func(w http.ResponseWriter, r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: uiCookie, Value: tok})
+		a.uiView(w, r)
+	})
 	go http.Serve(ln, mux)
 
 	// the page and the download carry the configuration
@@ -359,6 +365,8 @@ func TestDeskE2E(t *testing.T) {
 	}
 }
 
+var viewSignOut func() // ends the web session viewE2E runs in
+
 // viewE2E opens /test/view like the viewer page does, acknowledges pictures, pings, and expects the session
 // to last (it once ended after ~2 s on a real PC).
 func viewE2E(t *testing.T, addr string, id int) {
@@ -414,4 +422,9 @@ func viewE2E(t *testing.T, addr string, id int) {
 		t.Fatalf("no hello or picture: %v %s", counts, lastInfo)
 	}
 	t.Logf("view session: %v", counts)
+	viewSignOut()
+	_ = nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.Copy(io.Discard, ws); err != nil {
+		t.Fatalf("the screen stays open after the operator signed out: %v", err)
+	}
 }

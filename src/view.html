@@ -159,7 +159,8 @@ function parser(onMsg) {
     while (buf.length - off >= 5) {
       const len = new DataView(buf.buffer, buf.byteOffset + off).getUint32(0, true);
       if (buf.length - off < 4 + len) break;
-      onMsg(buf[off + 4], buf.subarray(off + 5, off + 4 + len));
+      try { onMsg(buf[off + 4], buf.subarray(off + 5, off + 4 + len)); } // a bad message must not stall the ones after it
+      catch (e) { console.warn("message", buf[off + 4], e); }
       off += 4 + len;
     }
     buf = off ? buf.slice(off) : buf;
@@ -257,7 +258,7 @@ function onTiles(p) {
     const bms = await Promise.all(items.map((it) => createImageBitmap(it.blob).catch(() => null)));
     bms.forEach((bm, i) => { if (bm) { if (layer === 1) ctx.clearRect(items[i].x, items[i].y, items[i].rw, items[i].rh); ctx.drawImage(bm, items[i].x, items[i].y); bm.close(); } });
     ack(seq); if (layer === 0) gotFrame();
-  });
+  }).catch((e) => { console.warn("tiles", e); ack(seq); });
 }
 let frames = 0, firstFrame = false;
 function gotFrame() { frames++; if (!firstFrame) { firstFrame = true; overlay(""); stage.focus(); } }
@@ -269,6 +270,10 @@ function onCursor(p) {
   const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
   cx = dv.getInt16(0, true); cy = dv.getInt16(2, true); cvis = p[4] === 1; cid = dv.getUint32(5, true);
   const hx = p[9], hy = p[10], len = dv.getUint32(11, true);
+  if (len > 0) { // the PC sends a shape once: keep many, but not without end
+    const old = shapes.has(cid) ? cid : shapes.size >= 1000 ? shapes.keys().next().value : null;
+    if (old !== null) { URL.revokeObjectURL(shapes.get(old).url); shapes.delete(old); if (cur.dataset.id === String(old)) cur.dataset.id = ""; }
+  }
   if (len > 0) shapes.set(cid, { url: URL.createObjectURL(new Blob([p.slice(15, 15 + len)], { type: "image/png" })), hx, hy });
   drawCursor();
 }

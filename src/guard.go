@@ -258,10 +258,12 @@ type limitListener struct {
 	total    int
 	maxPer   int
 	maxTotal int
+	reserve  int // places only trusted addresses may take
+	trusted  func(net.IP) bool
 }
 
-func newLimitListener(l net.Listener, maxPer, maxTotal int) *limitListener {
-	return &limitListener{Listener: l, per: map[string]int{}, maxPer: maxPer, maxTotal: maxTotal}
+func newLimitListener(l net.Listener, maxPer, maxTotal int, trusted func(net.IP) bool) *limitListener {
+	return &limitListener{Listener: l, per: map[string]int{}, maxPer: maxPer, maxTotal: maxTotal, reserve: maxTotal / 10, trusted: trusted}
 }
 
 type limConn struct {
@@ -291,9 +293,13 @@ func (l *limitListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		h, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-		k := ipKey(net.ParseIP(h))
+		ip := net.ParseIP(h)
+		k, room := ipKey(ip), l.maxTotal
+		if !l.trusted(ip) {
+			room -= l.reserve
+		}
 		l.mu.Lock()
-		if l.total >= l.maxTotal || l.per[k] >= l.maxPer {
+		if l.total >= room || l.per[k] >= l.maxPer {
 			l.mu.Unlock()
 			_ = c.Close()
 			continue

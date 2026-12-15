@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.9.2"
+const version = "0.9.3"
 
 // HostCfg describes one SSH target. RO credentials are used for mode=read,
 // RW credentials only for mode=write (and uploads).
@@ -361,9 +361,9 @@ func main() {
 		log.Fatal(lerr)
 	}
 	if cfg.Desk != nil { // agents keep a connection open; offices put many PCs behind one address
-		ln = newLimitListener(ln, 64, 200+2*cfg.Desk.MaxOnline)
+		ln = newLimitListener(ln, 64, 200+2*cfg.Desk.MaxOnline, app.isTrusted)
 	} else {
-		ln = newLimitListener(ln, 20, 200)
+		ln = newLimitListener(ln, 20, 200, app.isTrusted)
 	}
 	if cfg.DevInsecure && os.Getenv("MCPGW_DEV") == "1" {
 		log.Print("WARNING: dev mode, plain HTTP")

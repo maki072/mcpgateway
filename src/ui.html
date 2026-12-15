@@ -657,7 +657,7 @@ function viewPassword(host) {
   for (const i of [cur, p1, p2]) { i.style.width = "100%"; i.style.margin = ".3rem 0"; i.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); }); }
   const box = el("form", { class: "card", onsubmit: (e) => e.preventDefault() }, el("h3", { text: "Смена пароля" }), userField(), cur, p1, p2,
     el("div", { class: "row" }, el("button", { class: "pri", type: "button", onclick: go, text: "Сменить пароль" })), msg,
-    el("div", { class: "mut", text: "Пароль для входа в веб-интерфейс и для подключения MCP-клиентов. Уже подключённые клиенты (например, Claude) продолжат работать. Другие открытые сеансы веб-интерфейса будут завершены." }));
+    el("div", { class: "mut", text: "Пароль для входа в веб-интерфейс и для подключения MCP-клиентов. После смены подключённые клиенты (например, Claude) нужно будет подключить заново, другие открытые сеансы веб-интерфейса завершатся." }));
   box.style.maxWidth = "28rem";
   host.append(box);
   cur.focus();

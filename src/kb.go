@@ -263,18 +263,18 @@ func (f *FS) kbFind(query string, tags []string, base string, includeLogs bool, 
 		limit = 30
 	}
 	var docs []kbDoc
-	if cand := f.kb.ftsPaths(words); len(cand) > 0 {
+	b, err := cleanRel(base)
+	if err != nil {
+		return "", err
+	}
+	// with tags a full candidate list may miss notes: tags are checked below
+	if cand := f.kb.ftsPaths(words, b, includeLogs); len(cand) > 0 && (len(tags) == 0 || len(cand) < ftsMax) {
 		// FTS5 narrows the candidates (prefix match on every word); the scorer below ranks and snippets them.
-		b, err := cleanRel(base)
-		if err != nil {
-			return "", err
-		}
 		docs, err = f.kb.docs(b, includeLogs, cand)
 		if err != nil {
 			return "", err
 		}
 	} else {
-		var err error
 		if docs, err = f.loadKB(base, includeLogs); err != nil { // substring fallback, e.g. "ray" inside "xray"
 			return "", err
 		}
@@ -371,24 +371,28 @@ func (f *FS) kbLog(node, entry string) (string, error) {
 		return "", fmt.Errorf("entry must be 1-%d characters", kbMaxEntry)
 	}
 	cardPath := node + "/card.md"
-	card, _, err := f.read("kb", cardPath, 0, maxRead)
-	if err != nil {
+	if st, err := f.kb.stat(cardPath); err != nil || st.IsDir() {
 		return "", fmt.Errorf("%s does not exist: create the node's card.md first (fs_write)", cardPath)
 	}
 	now := time.Now().UTC()
 	logPath := fmt.Sprintf("%s/log/%s.md", node, now.Format("2006-01"))
 	block := fmt.Sprintf("## %s UTC\n%s\n\n", now.Format("2006-01-02 15:04"), entry)
-	if _, _, rerr := f.read("kb", logPath, 0, 1); rerr != nil {
-		if _, err := f.write("kb", logPath, fmt.Sprintf("---\ntitle: Log %s — %s\ntags: [log]\n---\n# Log %s\n\n", now.Format("2006-01"), node, now.Format("2006-01"))+block, "create"); err != nil {
-			return "", err
+	if _, err := f.kb.edit(logPath, func(cur *fileStat, body string) (string, error) {
+		if cur == nil {
+			body = fmt.Sprintf("---\ntitle: Log %s — %s\ntags: [log]\n---\n# Log %s\n\n", now.Format("2006-01"), node, now.Format("2006-01"))
 		}
-	} else if _, err := f.write("kb", logPath, block, "append"); err != nil {
+		return body + block, nil
+	}); err != nil {
 		return "", err
 	}
-	if upd, ok := setUpdated(card, now.Format("2006-01-02")); ok {
-		if _, err := f.write("kb", cardPath, upd, "overwrite"); err != nil {
-			return "", fmt.Errorf("log written to %s, but card update failed: %w", logPath, err)
+	if _, err := f.kb.edit(cardPath, func(cur *fileStat, body string) (string, error) {
+		if cur == nil {
+			return "", errors.New("the card was deleted meanwhile")
 		}
+		upd, _ := setUpdated(body, now.Format("2006-01-02"))
+		return upd, nil
+	}); err != nil {
+		return "", fmt.Errorf("log written to %s, but card update failed: %w", logPath, err)
 	}
 	return fmt.Sprintf("logged to kb:%s", logPath), nil
 }
